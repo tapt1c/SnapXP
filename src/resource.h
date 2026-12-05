@@ -15,3 +15,4 @@
 #define IDC_CENTER 214
 #define IDC_FRAME_FIRST 220
 #define IDC_TITLE_STATE 225
+#define IDI_SNAPXP 100

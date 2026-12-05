@@ -1,10 +1,12 @@
 #include "capture.h"
 #include "options.h"
+#include "resource.h"
 
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shellapi.h>
 #include <windowsx.h>
+#include <tlhelp32.h>
 #include <algorithm>
 #include <cwchar>
 
@@ -30,6 +32,7 @@ struct App {
     HFONT font = nullptr;
     HFONT headingFont = nullptr;
     HICON icon = nullptr;
+    HICON smallIcon = nullptr;
     HICON folderIcon = nullptr;
     HICON copyIcon = nullptr;
     HICON helpIcon = nullptr;
@@ -201,20 +204,68 @@ Appearance Looks(App& app, FrameStyle style = CurrentFrame) {
     return appearance;
 }
 
+void CaptureName(const App& app, wchar_t (&name)[81]) {
+    const wchar_t* fallback = app.mode == Area ? L"region" : app.mode == Desktop ? L"desktop" : L"window";
+    lstrcpynW(name, fallback, ARRAYSIZE(name));
+    DWORD pid = 0;
+    if (app.target) GetWindowThreadProcessId(app.target, &pid);
+    if (!pid) return;
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return;
+    PROCESSENTRY32W entry = {};
+    entry.dwSize = sizeof(entry);
+    for (BOOL item = Process32FirstW(snapshot, &entry); item; item = Process32NextW(snapshot, &entry)) {
+        if (entry.th32ProcessID != pid) continue;
+        wchar_t* extension = wcsrchr(entry.szExeFile, L'.');
+        if (extension && !lstrcmpiW(extension, L".exe")) *extension = L'\0';
+        if (entry.szExeFile[0]) lstrcpynW(name, entry.szExeFile, ARRAYSIZE(name));
+        break;
+    }
+    CloseHandle(snapshot);
+    for (wchar_t& ch : name) {
+        if (!ch) break;
+        if (ch < 32 || wcschr(L"<>:\"/\\|?*", ch)) ch = L'_';
+    }
+}
+
+bool SaveVariant(Gdiplus::Bitmap& image, const wchar_t* directory, const wchar_t* stem) {
+    wchar_t path[MAX_PATH];
+    for (unsigned index = 0; index < 100; ++index) {
+        const int length = index ? swprintf(path, ARRAYSIZE(path), L"%ls\\%ls-%u.png", directory, stem, index + 1)
+                                 : swprintf(path, ARRAYSIZE(path), L"%ls\\%ls.png", directory, stem);
+        if (length < 0 || length >= MAX_PATH) return false;
+        HANDLE reserved = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (reserved == INVALID_HANDLE_VALUE) {
+            if (GetLastError() == ERROR_FILE_EXISTS) continue;
+            return false;
+        }
+        CloseHandle(reserved);
+        if (SavePng(image, path)) return true;
+        DeleteFileW(path);
+        return false;
+    }
+    return false;
+}
+
 bool ExportVariants(App& app) {
+    wchar_t directory[MAX_PATH];
+    if (app.options.folder[0]) lstrcpynW(directory, app.options.folder, MAX_PATH);
+    else if (!DocumentsFolder(directory, true)) return false;
+
     SYSTEMTIME now;
     GetLocalTime(&now);
+    wchar_t process[81];
+    CaptureName(app, process);
     const wchar_t* labels[] = {L"", L"-light", L"-dark", L"-transparent", L"-mask"};
     bool allSaved = true;
     for (int i = 0; i <= MaskFrame; ++i) {
         if (!(app.options.frames & (1u << i))) continue;
-        wchar_t path[MAX_PATH];
-        const int length = swprintf(path, ARRAYSIZE(path),
-                                    L"%ls\\SnapXP-%04u%02u%02u-%02u%02u%02u-%03u%ls.png",
-                                    app.options.folder, now.wYear, now.wMonth, now.wDay,
-                                    now.wHour, now.wMinute, now.wSecond, now.wMilliseconds, labels[i]);
+        wchar_t stem[128];
+        swprintf(stem, ARRAYSIZE(stem), L"%04u-%02u-%02u_%02u-%02u-%02u-%03u-%ls%ls",
+                 now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond,
+                 now.wMilliseconds, process, labels[i]);
         auto image = Compose(*app.source, Looks(app, static_cast<FrameStyle>(i)));
-        if (length < 0 || !image || !SavePng(*image, path)) allSaved = false;
+        if (!image || !SaveVariant(*image, directory, stem)) allSaved = false;
     }
     return allSaved;
 }
@@ -637,7 +688,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         app = static_cast<App*>(create->lpCreateParams);
         app->main = hwnd;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(app));
-        return TRUE;
+        return DefWindowProcW(hwnd, message, wParam, lParam);
     }
     if (!app) return DefWindowProcW(hwnd, message, wParam, lParam);
     switch (message) {
@@ -684,7 +735,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
                 if (app->image) StatusText(*app, CopyImage(hwnd, *app->image)
                                           ? L"Снимок скопирован." : L"Не удалось открыть буфер обмена.");
                 return 0;
-            case About: ShellAboutW(hwnd, L"SnapXP", L"Версия 0.3.0\nСнимки окон и экрана", app->icon); return 0;
+            case About: ShellAboutW(hwnd, L"SnapXP", L"Версия 0.3.1\nСнимки окон и экрана", app->icon); return 0;
             }
         }
         if (LOWORD(wParam) == Padding && HIWORD(wParam) == EN_CHANGE && app->source) RefreshImage(*app);
@@ -752,7 +803,10 @@ int Run(HINSTANCE instance, int show) {
     App app = {};
     app.instance = instance;
     app.options = LoadOptions();
-    app.icon = ShellIcon(21, false);
+    app.icon = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(IDI_SNAPXP), IMAGE_ICON,
+                                            GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0));
+    app.smallIcon = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(IDI_SNAPXP), IMAGE_ICON,
+                                                 GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0));
     app.folderIcon = ShellIcon(4, true);
     app.copyIcon = ShellIcon(1, true);
     app.helpIcon = ShellIcon(23, true);
@@ -768,6 +822,9 @@ int Run(HINSTANCE instance, int show) {
         app.main = CreateWindowExW(WS_EX_CONTROLPARENT, MainClass, L"SnapXP", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                                    CW_USEDEFAULT, CW_USEDEFAULT, 760, 550, nullptr, nullptr, instance, &app);
         if (app.main) {
+            SetWindowTextW(app.main, L"SnapXP");
+            SendMessageW(app.main, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(app.icon));
+            SendMessageW(app.main, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(app.smallIcon));
             app.picker = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW, PickerClass, L"SnapXP Capture",
                                          WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, instance, &app);
             app.outline = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -808,7 +865,7 @@ int Run(HINSTANCE instance, int show) {
     for (HIMAGELIST images : app.buttonImages) {
         if (images) ImageList_Destroy(images);
     }
-    for (HICON icon : {app.icon, app.folderIcon, app.copyIcon, app.helpIcon, app.settingsIcon, app.captureIcon}) {
+    for (HICON icon : {app.icon, app.smallIcon, app.folderIcon, app.copyIcon, app.helpIcon, app.settingsIcon, app.captureIcon}) {
         if (icon) DestroyIcon(icon);
     }
     return result;

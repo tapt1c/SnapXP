@@ -6,7 +6,7 @@ enum OutputMode { ManualOutput, DiskOutput, ClipboardOutput };
 enum FrameStyle { CurrentFrame, LightFrame, DarkFrame, TransparentFrame, MaskFrame };
 
 struct Options {
-    UINT output = ManualOutput;
+    UINT output = DiskOutput;
     wchar_t folder[MAX_PATH] = {};
     UINT width = 0, height = 0;
     UINT canvasWidth = 0, canvasHeight = 0;
@@ -25,3 +25,4 @@ bool EditOptions(HWND owner, HINSTANCE instance, Options& options, int hotkeyId)
 bool RegisterCaptureKey(HWND owner, int id, UINT key);
 Options LoadOptions();
 void SaveOptions(const Options& options);
+bool DocumentsFolder(wchar_t (&path)[MAX_PATH], bool create);

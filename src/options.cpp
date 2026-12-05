@@ -6,7 +6,8 @@
 
 namespace {
 constexpr wchar_t RegistryPath[] = L"Software\\SnapXP";
-constexpr wchar_t SettingsValue[] = L"Settings030";
+constexpr wchar_t SettingsValue[] = L"Settings031";
+constexpr wchar_t PreviousSettingsValue[] = L"Settings030";
 
 struct DialogState {
     Options options;
@@ -66,7 +67,11 @@ bool Apply(HWND dialog, DialogState& state) {
         if (OptionChecked(dialog, IDC_FRAME_FIRST + i)) next.frames |= 1u << i;
     }
     const wchar_t* error = nullptr;
-    if (next.output == DiskOutput && !IsDirectory(next.folder)) error = L"Выберите существующую папку.";
+    wchar_t defaultFolder[MAX_PATH];
+    if (DocumentsFolder(defaultFolder, false) && !lstrcmpiW(next.folder, defaultFolder)) next.folder[0] = L'\0';
+    if (next.output == DiskOutput && next.folder[0] && !IsDirectory(next.folder)) {
+        error = L"Выберите существующую папку или оставьте поле пустым для «Мои документы\\SnapXP».";
+    }
     else if (next.output == DiskOutput && !next.frames) error = L"Отметьте хотя бы один вариант PNG.";
     else if (!!next.width != !!next.height || next.width > 8192 || next.height > 8192 ||
              next.canvasWidth > 8192 || next.canvasHeight > 8192 ||
@@ -101,7 +106,10 @@ INT_PTR CALLBACK OptionsProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lP
             SendDlgItemMessageW(dialog, IDC_TITLE_STATE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
         }
         SendDlgItemMessageW(dialog, IDC_TITLE_STATE, CB_SETCURSEL, options.titleState, 0);
-        SetDlgItemTextW(dialog, IDC_FOLDER, options.folder);
+        wchar_t defaultFolder[MAX_PATH];
+        const wchar_t* folder = options.folder;
+        if (!folder[0] && DocumentsFolder(defaultFolder, false)) folder = defaultFolder;
+        SetDlgItemTextW(dialog, IDC_FOLDER, folder);
         SendDlgItemMessageW(dialog, IDC_FOLDER, EM_SETLIMITTEXT, MAX_PATH - 1, 0);
         const int fields[] = {IDC_WIDTH, IDC_HEIGHT, IDC_CANVAS_WIDTH, IDC_CANVAS_HEIGHT, IDC_DELAY};
         const UINT values[] = {options.width, options.height, options.canvasWidth, options.canvasHeight, options.delay};
@@ -159,13 +167,24 @@ Options LoadOptions() {
     if (RegOpenKeyExW(HKEY_CURRENT_USER, RegistryPath, 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) return {};
     Options options;
     DWORD size = sizeof(options), type = 0;
-    const LONG read = RegQueryValueExW(key, SettingsValue, nullptr, &type,
-                                      reinterpret_cast<BYTE*>(&options), &size);
+    LONG read = RegQueryValueExW(key, SettingsValue, nullptr, &type,
+                                 reinterpret_cast<BYTE*>(&options), &size);
+    const bool migrate = read == ERROR_FILE_NOT_FOUND;
+    if (migrate) {
+        size = sizeof(options);
+        read = RegQueryValueExW(key, PreviousSettingsValue, nullptr, &type,
+                                reinterpret_cast<BYTE*>(&options), &size);
+    }
     RegCloseKey(key);
     if (read != ERROR_SUCCESS || size != sizeof(options) || type != REG_BINARY ||
         options.output > ClipboardOutput || options.titleState > 2 || options.width > 8192 || options.height > 8192 ||
         options.canvasWidth > 8192 || options.canvasHeight > 8192 || options.delay > 30) return {};
     options.folder[MAX_PATH - 1] = L'\0';
+    if (migrate && options.output == ManualOutput) {
+        options.output = DiskOutput;
+        options.folder[0] = L'\0';
+        if (!options.frames) options.frames = 1u << CurrentFrame;
+    }
     return options;
 }
 
@@ -176,4 +195,16 @@ void SaveOptions(const Options& options) {
     RegSetValueExW(key, SettingsValue, 0, REG_BINARY,
                    reinterpret_cast<const BYTE*>(&options), sizeof(options));
     RegCloseKey(key);
+}
+
+
+bool DocumentsFolder(wchar_t (&path)[MAX_PATH], bool create) {
+    const int folder = CSIDL_PERSONAL | (create ? CSIDL_FLAG_CREATE : 0);
+    if (FAILED(SHGetFolderPathW(nullptr, folder, nullptr, SHGFP_TYPE_CURRENT, path))) return false;
+    const wchar_t suffix[] = L"\\SnapXP";
+    const int length = lstrlenW(path);
+    if (length + ARRAYSIZE(suffix) > MAX_PATH) return false;
+    std::copy(suffix, suffix + ARRAYSIZE(suffix), path + length);
+    if (!create || CreateDirectoryW(path, nullptr)) return true;
+    return GetLastError() == ERROR_ALREADY_EXISTS && IsDirectory(path);
 }

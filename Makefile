@@ -12,7 +12,7 @@ all: $(BUILD_DIR)/SnapXP.exe
 $(BUILD_DIR):
 	mkdir -p "$@"
 
-$(BUILD_DIR)/snapxp.res: src/snapxp.rc src/snapxp.manifest src/resource.h | $(BUILD_DIR)
+$(BUILD_DIR)/snapxp.res: src/snapxp.rc src/snapxp.manifest src/resource.h src/snapxp.ico | $(BUILD_DIR)
 	$(WINDRES) -i $< -O coff -o $@
 
 $(BUILD_DIR)/SnapXP.exe: src/main.cpp src/capture.cpp src/capture.h src/options.cpp src/options.h src/resource.h $(BUILD_DIR)/snapxp.res
