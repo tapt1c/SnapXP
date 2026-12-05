@@ -43,6 +43,7 @@ struct App {
     HICON helpIcon = nullptr;
     HICON settingsIcon = nullptr;
     HICON captureIcon = nullptr;
+    HIMAGELIST menuArrow = nullptr;
     HIMAGELIST buttonImages[6] = {};
     RECT bounds = {};
     POINT anchor = {};
@@ -571,6 +572,49 @@ HICON ShellIcon(int index, bool small) {
     return icon;
 }
 
+HIMAGELIST AddMenuArrow(HWND button) {
+    constexpr int width = 9;
+    constexpr int height = 7;
+    const HDC screen = GetDC(nullptr);
+    if (!screen) return nullptr;
+
+    const HDC dc = CreateCompatibleDC(screen);
+    const HBITMAP bitmap = CreateCompatibleBitmap(screen, width, height);
+    ReleaseDC(nullptr, screen);
+    HIMAGELIST images = nullptr;
+    if (dc && bitmap) {
+        const HGDIOBJ original = SelectObject(dc, bitmap);
+        if (original) {
+            const COLORREF ink = GetSysColor(COLOR_BTNTEXT);
+            const COLORREF mask = ink ^ RGB(255, 255, 255);
+            SetBkColor(dc, mask);
+            const RECT bounds = {0, 0, width, height};
+            ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &bounds, nullptr, 0, nullptr);
+            SetDCBrushColor(dc, ink);
+            const POINT vertices[] = {{1, 2}, {8, 2}, {4, 6}};
+            const HRGN arrow = CreatePolygonRgn(vertices, ARRAYSIZE(vertices), WINDING);
+            if (arrow) {
+                FillRgn(dc, arrow, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+                DeleteObject(arrow);
+            }
+            SelectObject(dc, original);
+            if (arrow) {
+                images = ImageList_Create(width, height, ILC_COLOR24 | ILC_MASK, 1, 0);
+                if (images && ImageList_AddMasked(images, bitmap, mask) >= 0) {
+                    BUTTON_IMAGELIST style = {images, {0, 0, 7, 0}, BUTTON_IMAGELIST_ALIGN_RIGHT};
+                    SendMessageW(button, BCM_SETIMAGELIST, 0, reinterpret_cast<LPARAM>(&style));
+                } else if (images) {
+                    ImageList_Destroy(images);
+                    images = nullptr;
+                }
+            }
+        }
+    }
+    if (bitmap) DeleteObject(bitmap);
+    if (dc) DeleteDC(dc);
+    return images;
+}
+
 HWND ControlAt(App& app, const wchar_t* type, const wchar_t* text, DWORD style,
                int id, int x, int y, int width, int height) {
     HWND control = CreateWindowExW(0, type, text, WS_CHILD | WS_VISIBLE | style, x, y, width, height,
@@ -618,7 +662,8 @@ void AddControls(App& app) {
     ControlAt(app, L"BUTTON", L"Расширенный вид", WS_TABSTOP, SwitchView, 0, 0, 127, 26);
     ControlAt(app, L"BUTTON", L"Настройки…", WS_TABSTOP, Settings, 0, 0, 104, 26);
     ControlAt(app, L"BUTTON", L"Папка", WS_TABSTOP, OpenFolder, 0, 0, 72, 26);
-    ControlAt(app, L"BUTTON", L"Ещё ▾", WS_TABSTOP, More, 0, 0, 70, 26);
+    HWND more = ControlAt(app, L"BUTTON", L"Ещё", WS_TABSTOP, More, 0, 0, 70, 26);
+    app.menuArrow = AddMenuArrow(more);
     HWND quick = ControlAt(app, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP,
                            QuickDelay, 0, 0, 100, 120);
     for (const wchar_t* delay : {L"Без задержки", L"1 секунда", L"2 секунды", L"3 секунды", L"5 секунд", L"Своя задержка"}) {
@@ -870,7 +915,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
                 if (app->image) StatusText(*app, CopyImage(hwnd, *app->image)
                                           ? L"Снимок скопирован." : L"Не удалось открыть буфер обмена.");
                 return 0;
-            case About: ShellAboutW(hwnd, L"SnapXP", L"Версия 0.3.2\nСнимки окон и экрана", app->icon); return 0;
+            case About: ShellAboutW(hwnd, L"SnapXP", L"Версия 0.3.3\nСнимки окон и экрана", app->icon); return 0;
             }
         }
         if (LOWORD(wParam) == Padding && HIWORD(wParam) == EN_CHANGE && app->source) RefreshImage(*app);
@@ -1009,6 +1054,7 @@ int Run(HINSTANCE instance, int show) {
     UnregisterClassW(MainClass, instance);
     DeleteObject(blue);
     if (app.headingFont) DeleteObject(app.headingFont);
+    if (app.menuArrow) ImageList_Destroy(app.menuArrow);
     for (HIMAGELIST images : app.buttonImages) {
         if (images) ImageList_Destroy(images);
     }
