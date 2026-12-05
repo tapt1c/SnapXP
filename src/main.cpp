@@ -827,6 +827,10 @@ void Layout(App& app, const RECT& client) {
 }
 
 void ApplyView(App& app) {
+    // Let USER32 compose the parent and child controls together on XP.
+    const LONG style = GetWindowLongW(app.main, GWL_EXSTYLE);
+    const LONG nextStyle = app.options.advanced ? style | WS_EX_COMPOSITED : style & ~WS_EX_COMPOSITED;
+    if (style != nextStyle) SetWindowLongW(app.main, GWL_EXSTYLE, nextStyle);
     for (int id : CommandButtons) {
         HWND button = GetDlgItem(app.main, id);
         SendMessageW(button, BM_SETSTYLE, app.options.advanced ? BS_OWNERDRAW :
@@ -840,7 +844,8 @@ void ApplyView(App& app) {
     SetDlgItemTextW(app.main, SwitchView, app.options.advanced ? Tr(L"Простой вид") : Tr(L"Расширенный вид"));
     if (IsZoomed(app.main)) ShowWindow(app.main, SW_RESTORE);
     SetWindowPos(app.main, nullptr, 0, 0, app.options.advanced ? 760 : CompactWidth,
-                 app.options.advanced ? AdvancedHeight : CompactHeight, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                 app.options.advanced ? AdvancedHeight : CompactHeight,
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     RECT client;
     GetClientRect(app.main, &client);
     Layout(app, client);
@@ -1131,39 +1136,12 @@ void DrawPreview(App& app, HDC dc, const RECT& client) {
                        Gdiplus::UnitPixel);
 }
 
-class VisibleDcClip {
-public:
-    explicit VisibleDcClip(HDC dc) : dc(dc) {
-        if (GetObjectType(dc) != OBJ_DC || GetDeviceCaps(dc, TECHNOLOGY) != DT_RASDISPLAY) return;
-        const HRGN visible = CreateRectRgn(0, 0, 0, 0);
-        if (!visible) return;
-
-        POINT origin;
-        if (GetRandomRgn(dc, visible, SYSRGN) == 1 && GetDCOrgEx(dc, &origin)) {
-            // On Windows NT/XP the system region uses screen coordinates.
-            OffsetRgn(visible, -origin.x, -origin.y);
-            saved = SaveDC(dc);
-            if (saved) ExtSelectClipRgn(dc, visible, RGN_AND);
-        }
-        DeleteObject(visible);
-    }
-
-    ~VisibleDcClip() {
-        if (saved) RestoreDC(dc, saved);
-    }
-
-private:
-    HDC dc;
-    int saved = 0;
-};
-
 void PaintBackgroundRegion(App& app, HDC dc, const RECT& client, const RECT& clip) {
     if (!CopyBackdrop(app, dc, client, clip)) FillRect(dc, &clip, GetSysColorBrush(COLOR_WINDOW));
 }
 
 void PaintExpandedView(App& app, HDC target, const RECT& client, const RECT& clip) {
     if (IsRectEmpty(&clip)) return;
-    const VisibleDcClip visible(target);
     const HDC memory = CreateCompatibleDC(target);
     const HBITMAP image = CreateCompatibleBitmap(target, client.right, client.bottom);
     const HGDIOBJ original = memory && image ? SelectObject(memory, image) : nullptr;
@@ -1187,7 +1165,6 @@ void PaintCommand(App& app, const DRAWITEMSTRUCT& item) {
     const HDC buffer = CreateCompatibleDC(item.hDC);
     const HBITMAP image = CreateCompatibleBitmap(item.hDC, width, height);
     const HGDIOBJ original = buffer && image ? SelectObject(buffer, image) : nullptr;
-    const VisibleDcClip visible(item.hDC);
     const HDC dc = original ? buffer : item.hDC;
     const RECT button = original ? RECT{0, 0, width, height} : bounds;
     FillRect(dc, &button, GetSysColorBrush(COLOR_BTNFACE));
@@ -1409,14 +1386,12 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         }
         break;
     case WM_PRINTCLIENT:
-    case WM_ERASEBKGND:
         if (app->options.advanced) {
             const HDC dc = reinterpret_cast<HDC>(wParam);
-            const VisibleDcClip visible(dc);
             RECT client, clip;
             GetClientRect(hwnd, &client);
             if (GetClipBox(dc, &clip) > NULLREGION && IntersectRect(&clip, &clip, &client)) {
-                if (message == WM_PRINTCLIENT && (lParam & PRF_CHILDREN)) {
+                if (lParam & PRF_CHILDREN) {
                     PaintExpandedView(*app, dc, client, clip);
                 } else {
                     PaintBackgroundRegion(*app, dc, client, clip);
@@ -1424,6 +1399,10 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
             }
             return TRUE;
         }
+        break;
+    case WM_ERASEBKGND:
+        // The buffered paint supplies the entire exposed area in one pass.
+        if (app->options.advanced) return TRUE;
         break;
     case WM_PAINT: {
         PAINTSTRUCT paint;

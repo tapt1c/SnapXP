@@ -240,7 +240,7 @@ INT_PTR CALLBACK OptionsProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lP
         case IDC_ABOUT: {
             const auto* state = reinterpret_cast<const DialogState*>(GetWindowLongPtrW(dialog, DWLP_USER));
             // Older ShellAbout implementations can modify their input strings.
-            wchar_t name[] = L"SnapXP 1.0";
+            wchar_t name[] = L"SnapXP 1.0.1";
             wchar_t description[192];
             lstrcpynW(description, Tr(L"Автор идеи - Даниэль Мысливец\nСоздание снимков разных частей экрана"),
                       ARRAYSIZE(description));
