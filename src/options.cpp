@@ -61,6 +61,39 @@ bool OptionChecked(HWND dialog, int id) {
     return IsDlgButtonChecked(dialog, id) == BST_CHECKED;
 }
 
+enum Page { OutputPage, CapturePage, AppearancePage, ProgramPage };
+
+struct SettingsPage {
+    const wchar_t* name;
+    int controls[12];
+};
+
+const SettingsPage Pages[] = {
+    {L"Сохранение", {IDC_OUTPUT_LABEL, IDC_OUTPUT, IDC_FOLDER, IDC_BROWSE, IDC_VARIANTS,
+                    IDC_FRAME_FIRST, IDC_FRAME_FIRST + 1, IDC_FRAME_FIRST + 2,
+                    IDC_FRAME_FIRST + 3, IDC_FRAME_FIRST + 4}},
+    {L"Захват", {IDC_WINDOW_SIZE_LABEL, IDC_WIDTH, IDC_WINDOW_SIZE_BY, IDC_HEIGHT,
+                IDC_WINDOW_SIZE_HINT, IDC_DELAY_LABEL, IDC_DELAY, IDC_HOTKEY_LABEL, IDC_HOTKEY,
+                IDC_POINTER, IDC_CLEARTYPE, IDC_NATIVE_SHADOW}},
+    {L"Оформление", {IDC_CANVAS_LABEL, IDC_CANVAS_WIDTH, IDC_CANVAS_BY, IDC_CANVAS_HEIGHT,
+                     IDC_CROP, IDC_CENTER, IDC_FRAME_LABEL, IDC_TITLE_STATE}},
+    {L"Программа", {IDC_LANGUAGE_LABEL, IDC_LANGUAGE, IDC_STARTUP, IDC_CLOSE_TO_TRAY}}
+};
+
+void ShowPage(HWND dialog, int page) {
+    if (page < 0 || page >= static_cast<int>(ARRAYSIZE(Pages))) return;
+    for (const auto& section : Pages) {
+        for (int id : section.controls) {
+            if (id) ShowWindow(GetDlgItem(dialog, id), SW_HIDE);
+        }
+    }
+    for (int id : Pages[page].controls) {
+        if (id) ShowWindow(GetDlgItem(dialog, id), SW_SHOW);
+    }
+    SetDlgItemTextW(dialog, IDC_PAGE_TITLE, Tr(Pages[page].name));
+    SendDlgItemMessageW(dialog, IDC_CATEGORY, LB_SETCURSEL, page, 0);
+}
+
 void UpdateOutputControls(HWND dialog) {
     const bool disk = SendDlgItemMessageW(dialog, IDC_OUTPUT, CB_GETCURSEL, 0, 0) == DiskOutput;
     EnableWindow(GetDlgItem(dialog, IDC_FOLDER), disk);
@@ -103,22 +136,30 @@ bool Apply(HWND dialog, DialogState& state) {
         if (OptionChecked(dialog, IDC_FRAME_FIRST + i)) next.frames |= 1u << i;
     }
     const wchar_t* error = nullptr;
+    int errorPage = OutputPage;
     wchar_t defaultFolder[MAX_PATH];
     if (DocumentsFolder(defaultFolder, false) && !lstrcmpiW(next.folder, defaultFolder)) next.folder[0] = L'\0';
     if (next.output == DiskOutput && next.folder[0] && !IsDirectory(next.folder)) {
         error = Tr(L"Выберите существующую папку или оставьте поле пустым для «Мои документы\\SnapXP».");
     }
     else if (next.output == DiskOutput && !next.frames) error = Tr(L"Отметьте хотя бы один вариант PNG.");
-    else if (!!next.width != !!next.height || next.width > 8192 || next.height > 8192 ||
-             next.canvasWidth > 8192 || next.canvasHeight > 8192 ||
-             (next.centered && (!next.canvasWidth || !next.canvasHeight))) {
+    else if (!!next.width != !!next.height || next.width > 8192 || next.height > 8192) {
         error = Tr(L"Укажите обе стороны размером до 8192 пикселей. Для исходного размера окна введите 0 × 0.");
-    } else if (next.delay > 30) error = Tr(L"Задержка должна быть от 0 до 30 секунд.");
+        errorPage = CapturePage;
+    } else if (next.canvasWidth > 8192 || next.canvasHeight > 8192 ||
+               (next.centered && (!next.canvasWidth || !next.canvasHeight))) {
+        error = Tr(L"Укажите обе стороны холста размером до 8192 пикселей.");
+        errorPage = AppearancePage;
+    } else if (next.delay > 30) {
+        error = Tr(L"Задержка должна быть от 0 до 30 секунд.");
+        errorPage = CapturePage;
+    }
     if (!error && next.hotkey != state.options.hotkey) {
         UnregisterHotKey(state.owner, state.hotkeyId);
         if (!RegisterCaptureKey(state.owner, state.hotkeyId, next.hotkey)) {
             RegisterCaptureKey(state.owner, state.hotkeyId, state.options.hotkey);
             error = Tr(L"Сочетание занято или недоступно.");
+            errorPage = CapturePage;
         }
     }
     const bool startup = OptionChecked(dialog, IDC_STARTUP);
@@ -128,8 +169,10 @@ bool Apply(HWND dialog, DialogState& state) {
             RegisterCaptureKey(state.owner, state.hotkeyId, state.options.hotkey);
         }
         error = Tr(L"Не удалось изменить запуск SnapXP вместе с Windows.");
+        errorPage = ProgramPage;
     }
     if (error) {
+        ShowPage(dialog, errorPage);
         MessageBoxW(dialog, error, Tr(L"Настройки SnapXP"), MB_OK | MB_ICONWARNING);
         return false;
     }
@@ -176,10 +219,19 @@ INT_PTR CALLBACK OptionsProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lP
         SendDlgItemMessageW(dialog, IDC_HOTKEY, HKM_SETHOTKEY, options.hotkey, 0);
         for (int i = 0; i <= MaskFrame; ++i) SetOptionCheck(dialog, IDC_FRAME_FIRST + i, options.frames & (1u << i));
         UpdateOutputControls(dialog);
+        for (const auto& page : Pages) {
+            SendDlgItemMessageW(dialog, IDC_CATEGORY, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(Tr(page.name)));
+        }
+        ShowPage(dialog, OutputPage);
         return TRUE;
     }
     if (message == WM_COMMAND) {
         switch (LOWORD(wParam)) {
+        case IDC_CATEGORY:
+            if (HIWORD(wParam) == LBN_SELCHANGE) {
+                ShowPage(dialog, static_cast<int>(SendDlgItemMessageW(dialog, IDC_CATEGORY, LB_GETCURSEL, 0, 0)));
+            }
+            return TRUE;
         case IDC_OUTPUT:
             if (HIWORD(wParam) == CBN_SELCHANGE) UpdateOutputControls(dialog);
             return TRUE;
