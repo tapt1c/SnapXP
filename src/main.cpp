@@ -14,10 +14,15 @@ namespace {
 enum Control {
     Pick = 100, Mode, Delay, Padding, Pointer, VisiblePixels, Transparent, Shadow,
     Background, Save, Copy, About, Status, Targets, Reload, Instructions,
-    SwitchView, Settings, QuickDelay, PaddingLabel, DelayLabel
+    SwitchView, Settings, QuickDelay, PaddingLabel, DelayLabel, OpenFolder, More
 };
-enum CaptureMode { Window, Element, Area, Desktop };
+enum CaptureMode { Window, Element, Area, Desktop, Taskbar };
 constexpr UINT_PTR CaptureTimer = 1;
+constexpr UINT_PTR TrayTimer = 2;
+constexpr UINT TrayMessage = WM_APP + 1;
+constexpr UINT TrayIconId = 1;
+constexpr int CompactWidth = 514;
+constexpr int CompactHeight = 99;
 constexpr int CaptureHotkey = 1;
 constexpr wchar_t MainClass[] = L"SnapXP.Main";
 constexpr wchar_t PickerClass[] = L"SnapXP.Picker";
@@ -38,7 +43,7 @@ struct App {
     HICON helpIcon = nullptr;
     HICON settingsIcon = nullptr;
     HICON captureIcon = nullptr;
-    HIMAGELIST buttonImages[5] = {};
+    HIMAGELIST buttonImages[6] = {};
     RECT bounds = {};
     POINT anchor = {};
     bool dragging = false;
@@ -47,6 +52,8 @@ struct App {
     bool includeCursor = false;
     CaptureMode mode = Window;
     COLORREF background = RGB(255, 255, 255);
+    bool trayVisible = false;
+    wchar_t notificationFolder[MAX_PATH] = {};
     Options options;
     WINDOWPLACEMENT originalPlacement = {};
     HWND resizedWindow = nullptr;
@@ -56,6 +63,62 @@ struct App {
 
 void StatusText(App& app, const wchar_t* text) {
     SetDlgItemTextW(app.main, Status, text);
+}
+
+bool CaptureFolder(const App& app, wchar_t (&directory)[MAX_PATH]) {
+    if (!app.options.folder[0]) return DocumentsFolder(directory, true);
+    lstrcpynW(directory, app.options.folder, MAX_PATH);
+    const DWORD attributes = GetFileAttributesW(directory);
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+void OpenDirectory(App& app, const wchar_t* directory) {
+    if (reinterpret_cast<INT_PTR>(ShellExecuteW(app.main, L"open", directory,
+                                               nullptr, nullptr, SW_SHOWNORMAL)) <= 32) {
+        StatusText(app, L"Не удалось открыть папку со снимками.");
+    }
+}
+
+NOTIFYICONDATAW TrayData(const App& app) {
+    NOTIFYICONDATAW data = {};
+    data.cbSize = NOTIFYICONDATAW_V2_SIZE;
+    data.hWnd = app.main;
+    data.uID = TrayIconId;
+    return data;
+}
+
+void HideTray(App& app) {
+    KillTimer(app.main, TrayTimer);
+    if (!app.trayVisible) return;
+    auto data = TrayData(app);
+    Shell_NotifyIconW(NIM_DELETE, &data);
+    app.trayVisible = false;
+}
+
+void NotifySaved(App& app, const wchar_t* directory, bool complete) {
+    HideTray(app);
+    lstrcpynW(app.notificationFolder, directory, MAX_PATH);
+
+    auto data = TrayData(app);
+    data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    data.uCallbackMessage = TrayMessage;
+    data.hIcon = app.smallIcon ? app.smallIcon : app.icon;
+    lstrcpynW(data.szTip, L"SnapXP", ARRAYSIZE(data.szTip));
+    if (!Shell_NotifyIconW(NIM_ADD, &data)) return;
+
+    app.trayVisible = true;
+    data.uFlags = NIF_INFO;
+    data.dwInfoFlags = NIIF_INFO;
+    data.uTimeout = 10000;
+    lstrcpynW(data.szInfoTitle, L"SnapXP", ARRAYSIZE(data.szInfoTitle));
+    lstrcpynW(data.szInfo, complete ? L"Снимок сохранён. Нажмите, чтобы открыть папку."
+                                    : L"Часть снимков сохранена. Нажмите, чтобы открыть папку.",
+              ARRAYSIZE(data.szInfo));
+    if (!Shell_NotifyIconW(NIM_MODIFY, &data)) {
+        HideTray(app);
+        return;
+    }
+    SetTimer(app.main, TrayTimer, 15000, nullptr);
 }
 
 void SetBusy(App& app, bool busy) {
@@ -72,6 +135,12 @@ RECT AreaBounds(POINT start, POINT end) {
             std::max(start.x, end.x) + 1, std::max(start.y, end.y) + 1};
 }
 
+bool IsTaskbar(HWND window) {
+    wchar_t kind[64] = {};
+    GetClassNameW(window, kind, ARRAYSIZE(kind));
+    return !lstrcmpW(kind, L"Shell_TrayWnd") || !lstrcmpW(kind, L"Shell_SecondaryTrayWnd");
+}
+
 bool IsCaptureWindow(App& app, HWND window) {
     if (!window || window == app.main || window == app.picker || window == app.outline ||
         window == GetShellWindow() || window == GetDesktopWindow() ||
@@ -80,8 +149,7 @@ bool IsCaptureWindow(App& app, HWND window) {
     if (style & (WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT)) return false;
     wchar_t kind[64] = {};
     GetClassNameW(window, kind, ARRAYSIZE(kind));
-    return lstrcmpW(kind, L"Shell_TrayWnd") && lstrcmpW(kind, L"Shell_SecondaryTrayWnd") &&
-           lstrcmpW(kind, L"Progman") && lstrcmpW(kind, L"WorkerW");
+    return !IsTaskbar(window) && lstrcmpW(kind, L"Progman") && lstrcmpW(kind, L"WorkerW");
 }
 
 HWND SelectedWindow(App& app) {
@@ -99,11 +167,12 @@ void UpdateMode(App& app) {
     EnableWindow(GetDlgItem(app.main, Pick), !usesList || SelectedWindow(app));
     SetDlgItemTextW(app.main, Pick, !app.options.advanced ? L"Создать" :
                     mode == Window ? L"Снять окно" : mode == Area ? L"Выделить область" :
-                    mode == Desktop ? L"Снять экран" : L"Выбрать элемент");
+                    mode == Desktop ? L"Снять экран" : mode == Taskbar ? L"Снять панель" : L"Выбрать элемент");
     SetDlgItemTextW(app.main, Instructions, usesList && !SelectedWindow(app) ?
                     L"Откройте окно приложения и обновите список." : usesList ? L"Выберите нужное окно из списка." :
                     mode == Area ? L"Выделите область мышью. Esc — отмена." :
                     mode == Desktop ? L"Снимок всего рабочего стола." :
+                    mode == Taskbar ? L"Снимок основной панели задач." :
                     mode == Window ? L"Щёлкните по нужному окну. Esc — отмена." :
                     L"Щёлкните по элементу окна. Esc — отмена.");
 }
@@ -129,7 +198,8 @@ void ReloadWindows(App& app) {
 
 HWND WindowAt(App& app, POINT point, RECT& bounds) {
     for (HWND window = GetTopWindow(nullptr); window; window = GetWindow(window, GW_HWNDNEXT)) {
-        if (!IsCaptureWindow(app, window) || !GetWindowRect(window, &bounds) ||
+        const bool shellElement = app.mode == Element && IsWindowVisible(window) && IsTaskbar(window);
+        if ((!shellElement && !IsCaptureWindow(app, window)) || !GetWindowRect(window, &bounds) ||
             !PtInRect(&bounds, point)) continue;
         HRGN region = CreateRectRgn(0, 0, 0, 0);
         const bool inside = !region || GetWindowRgn(window, region) == ERROR ||
@@ -144,7 +214,8 @@ HWND WindowAt(App& app, POINT point, RECT& bounds) {
                 if (!child || child == window) break;
                 window = child;
             }
-            GetWindowRect(window, &bounds);
+            RECT element;
+            if (GetWindowRect(window, &element)) IntersectRect(&bounds, &bounds, &element);
         }
         return window;
     }
@@ -249,8 +320,7 @@ bool SaveVariant(Gdiplus::Bitmap& image, const wchar_t* directory, const wchar_t
 
 bool ExportVariants(App& app) {
     wchar_t directory[MAX_PATH];
-    if (app.options.folder[0]) lstrcpynW(directory, app.options.folder, MAX_PATH);
-    else if (!DocumentsFolder(directory, true)) return false;
+    if (!CaptureFolder(app, directory)) return false;
 
     SYSTEMTIME now;
     GetLocalTime(&now);
@@ -258,6 +328,7 @@ bool ExportVariants(App& app) {
     CaptureName(app, process);
     const wchar_t* labels[] = {L"", L"-light", L"-dark", L"-transparent", L"-mask"};
     bool allSaved = true;
+    bool anySaved = false;
     for (int i = 0; i <= MaskFrame; ++i) {
         if (!(app.options.frames & (1u << i))) continue;
         wchar_t stem[128];
@@ -265,9 +336,12 @@ bool ExportVariants(App& app) {
                  now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond,
                  now.wMilliseconds, process, labels[i]);
         auto image = Compose(*app.source, Looks(app, static_cast<FrameStyle>(i)));
-        if (!image || !SaveVariant(*image, directory, stem)) allSaved = false;
+        const bool saved = image && SaveVariant(*image, directory, stem);
+        anySaved |= saved;
+        allSaved &= saved;
     }
-    return allSaved;
+    if (anySaved) NotifySaved(app, directory, allSaved);
+    return anySaved && allSaved;
 }
 
 void RestoreWindow(App& app) {
@@ -336,6 +410,11 @@ void SetFrameActivation(HWND window, bool active) {
     SendMessageTimeoutW(window, WM_NCACTIVATE, active, 0, SMTO_ABORTIFHUNG, 300, &result);
 }
 
+RECT VirtualScreen() {
+    const int x = GetSystemMetrics(SM_XVIRTUALSCREEN), y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    return {x, y, x + GetSystemMetrics(SM_CXVIRTUALSCREEN), y + GetSystemMetrics(SM_CYVIRTUALSCREEN)};
+}
+
 void FinishCapture(App& app) {
     KillTimer(app.main, CaptureTimer);
     RECT bounds = app.bounds;
@@ -346,14 +425,25 @@ void FinishCapture(App& app) {
         CaptureEffects effects(app.options);
         const bool customFrame = app.mode == Window && !app.screenPixels && app.options.titleState;
         if (customFrame) SetFrameActivation(app.target, app.options.titleState == 1);
-        captured = Capture(app.target, bounds, app.screenPixels, app.includeCursor);
+        const HWND root = app.target ? GetAncestor(app.target, GA_ROOT) : nullptr;
+        const bool shellElement = IsTaskbar(root);
+        RECT rootBounds;
+        const RECT visibleScreen = VirtualScreen();
+        const bool shellVisible = shellElement && GetWindowRect(root, &rootBounds) &&
+                                  IntersectRect(&rootBounds, &rootBounds, &visibleScreen) &&
+                                  std::min(rootBounds.right - rootBounds.left, rootBounds.bottom - rootBounds.top) > 4 &&
+                                  IntersectRect(&bounds, &bounds, &rootBounds);
+        if (!shellElement || shellVisible) {
+            captured = Capture(app.target, bounds, app.screenPixels || shellElement, app.includeCursor);
+        }
         if (customFrame) SetFrameActivation(app.target, GetForegroundWindow() == app.target);
     }
     RestoreWindow(app);
     SetBusy(app, false);
     ReloadWindows(app);
     if (!captured) {
-        StatusText(app, L"Снимок не получен. Попробуйте режим «Видимые пиксели экрана».");
+        StatusText(app, app.mode == Taskbar ? L"Снимок не получен. Покажите панель задач и попробуйте ещё раз."
+                                            : L"Снимок не получен. Попробуйте режим «Видимые пиксели экрана».");
         return;
     }
     app.source = std::move(captured);
@@ -380,6 +470,7 @@ void EndSelection(App& app, bool accepted) {
 
 void BeginSelection(App& app, HWND activeWindow = nullptr) {
     if (app.pending || !IsWindowEnabled(app.main)) return;
+    HideTray(app);
     const LRESULT selection = SendDlgItemMessageW(app.main, Mode, CB_GETCURSEL, 0, 0);
     app.mode = activeWindow || selection == CB_ERR ? Window : static_cast<CaptureMode>(selection);
     app.target = nullptr;
@@ -387,9 +478,19 @@ void BeginSelection(App& app, HWND activeWindow = nullptr) {
     SetRectEmpty(&app.bounds);
     app.screenPixels = app.mode == Area || app.mode == Desktop || Checked(app, VisiblePixels);
     app.includeCursor = Checked(app, Pointer);
+    if (app.mode == Taskbar) {
+        app.target = FindWindowW(L"Shell_TrayWnd", nullptr);
+        if (!app.target || !IsWindowVisible(app.target) || !GetWindowRect(app.target, &app.bounds) ||
+            std::min(app.bounds.right - app.bounds.left, app.bounds.bottom - app.bounds.top) <= 4) {
+            StatusText(app, L"Панель задач скрыта. Покажите её перед съёмкой.");
+            return;
+        }
+        SetBusy(app, true);
+        EndSelection(app, true);
+        return;
+    }
     if (app.mode == Desktop) {
-        const int x = GetSystemMetrics(SM_XVIRTUALSCREEN), y = GetSystemMetrics(SM_YVIRTUALSCREEN);
-        app.bounds = {x, y, x + GetSystemMetrics(SM_CXVIRTUALSCREEN), y + GetSystemMetrics(SM_CYVIRTUALSCREEN)};
+        app.bounds = VirtualScreen();
         SetBusy(app, true);
         EndSelection(app, true);
         return;
@@ -439,7 +540,10 @@ LRESULT CALLBACK PickerProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         if (message == WM_LBUTTONUP && (app->mode != Area || app->dragging)) {
             if (!IsRectEmpty(&app->bounds)) {
                 if (GetCapture() == hwnd) ReleaseCapture();
-                if (app->screenPixels && app->target) SetForegroundWindow(GetAncestor(app->target, GA_ROOT));
+                if (app->screenPixels && app->target) {
+                    const HWND root = GetAncestor(app->target, GA_ROOT);
+                    if (!IsTaskbar(root)) SetForegroundWindow(root);
+                }
                 EndSelection(*app, true);
             }
         }
@@ -478,7 +582,7 @@ HWND ControlAt(App& app, const wchar_t* type, const wchar_t* text, DWORD style,
 
 void AddControls(App& app) {
     HWND mode = ControlAt(app, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, Mode, 20, 92, 250, 140);
-    for (const wchar_t* label : {L"Окно приложения", L"Элемент окна", L"Область экрана", L"Весь экран"}) {
+    for (const wchar_t* label : {L"Окно приложения", L"Элемент окна", L"Область экрана", L"Весь экран", L"Панель задач"}) {
         SendMessageW(mode, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
     }
     SendMessageW(mode, CB_SETCURSEL, 0, 0);
@@ -513,14 +617,16 @@ void AddControls(App& app) {
     CheckDlgButton(app.main, Transparent, BST_CHECKED);
     ControlAt(app, L"BUTTON", L"Расширенный вид", WS_TABSTOP, SwitchView, 0, 0, 127, 26);
     ControlAt(app, L"BUTTON", L"Настройки…", WS_TABSTOP, Settings, 0, 0, 104, 26);
+    ControlAt(app, L"BUTTON", L"Папка", WS_TABSTOP, OpenFolder, 0, 0, 72, 26);
+    ControlAt(app, L"BUTTON", L"Ещё ▾", WS_TABSTOP, More, 0, 0, 70, 26);
     HWND quick = ControlAt(app, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP,
                            QuickDelay, 0, 0, 100, 120);
     for (const wchar_t* delay : {L"Без задержки", L"1 секунда", L"2 секунды", L"3 секунды", L"5 секунд", L"Своя задержка"}) {
         SendMessageW(quick, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(delay));
     }
-    const int buttons[] = {Save, Copy, About, Settings, Pick};
-    const HICON icons[] = {app.folderIcon, app.copyIcon, app.helpIcon, app.settingsIcon, app.captureIcon};
-    for (int i = 0; i < 5; ++i) {
+    const int buttons[] = {Save, Copy, About, Settings, Pick, OpenFolder};
+    const HICON icons[] = {app.folderIcon, app.copyIcon, app.helpIcon, app.settingsIcon, app.captureIcon, app.folderIcon};
+    for (int i = 0; i < 6; ++i) {
         if (!icons[i]) continue;
         HIMAGELIST images = ImageList_Create(GetSystemMetrics(SM_CXSMICON),
                                              GetSystemMetrics(SM_CYSMICON),
@@ -548,7 +654,12 @@ void ExportPng(App& app) {
     dialog.lpstrDefExt = L"png";
     dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     if (GetSaveFileNameW(&dialog)) {
-        StatusText(app, SavePng(*app.image, path) ? L"PNG сохранён." : L"Не удалось сохранить PNG.");
+        const bool saved = SavePng(*app.image, path);
+        StatusText(app, saved ? L"PNG сохранён." : L"Не удалось сохранить PNG.");
+        if (saved && dialog.nFileOffset) {
+            path[dialog.nFileOffset] = L'\0';
+            NotifySaved(app, path, true);
+        }
     }
 }
 
@@ -586,38 +697,55 @@ void Layout(App& app, const RECT& client) {
         MoveWindow(GetDlgItem(app.main, Pick), 112, 250, 158, 27, TRUE);
         MoveWindow(GetDlgItem(app.main, About), 20, bottom - 40, 108, 28, TRUE);
         MoveWindow(GetDlgItem(app.main, Settings), 137, bottom - 40, 114, 28, TRUE);
+        MoveWindow(GetDlgItem(app.main, OpenFolder), client.right - 102, 62, 82, 27, TRUE);
         MoveWindow(GetDlgItem(app.main, SwitchView), client.right - 145, 15, 125, 27, TRUE);
         MoveWindow(GetDlgItem(app.main, Save), 300, bottom - 40, 136, 28, TRUE);
         MoveWindow(GetDlgItem(app.main, Copy), 446, bottom - 40, 112, 28, TRUE);
         MoveWindow(GetDlgItem(app.main, Status), 300, bottom - 70, std::max(1L, client.right - 320), 22, TRUE);
     } else {
-        MoveWindow(GetDlgItem(app.main, Pick), 10, 10, 82, 26, TRUE);
-        MoveWindow(GetDlgItem(app.main, Mode), 99, 12, 144, 120, TRUE);
-        MoveWindow(GetDlgItem(app.main, QuickDelay), 250, 12, 117, 120, TRUE);
-        MoveWindow(GetDlgItem(app.main, Settings), 374, 10, 108, 26, TRUE);
-        MoveWindow(GetDlgItem(app.main, SwitchView), 489, 10, 127, 26, TRUE);
-        MoveWindow(GetDlgItem(app.main, Status), 10, 46, client.right - 20, 19, TRUE);
-        MoveWindow(GetDlgItem(app.main, Save), 10, 70, 136, 28, TRUE);
-        MoveWindow(GetDlgItem(app.main, Copy), 154, 70, 112, 28, TRUE);
-        MoveWindow(GetDlgItem(app.main, About), client.right - 118, 70, 108, 28, TRUE);
+        MoveWindow(GetDlgItem(app.main, Pick), 8, 7, 77, 24, TRUE);
+        MoveWindow(GetDlgItem(app.main, Mode), 90, 8, 129, 130, TRUE);
+        MoveWindow(GetDlgItem(app.main, QuickDelay), 224, 8, 106, 130, TRUE);
+        MoveWindow(GetDlgItem(app.main, OpenFolder), 335, 7, 83, 24, TRUE);
+        MoveWindow(GetDlgItem(app.main, More), 423, 7, 72, 24, TRUE);
+        MoveWindow(GetDlgItem(app.main, Status), 8, 38, client.right - 16, 19, TRUE);
     }
 }
 
 void ApplyView(App& app) {
-    ShowWindow(GetDlgItem(app.main, QuickDelay), app.options.advanced ? SW_HIDE : SW_SHOW);
+    for (int id : {QuickDelay, More}) ShowWindow(GetDlgItem(app.main, id), app.options.advanced ? SW_HIDE : SW_SHOW);
     for (int id : {Targets, Reload, Instructions, VisiblePixels, Pointer, DelayLabel, Delay,
-                   Transparent, Shadow, PaddingLabel, Padding, Background}) {
+                   Transparent, Shadow, PaddingLabel, Padding, Background, Save, Copy, About, Settings, SwitchView}) {
         ShowWindow(GetDlgItem(app.main, id), app.options.advanced ? SW_SHOW : SW_HIDE);
     }
     SetDlgItemTextW(app.main, SwitchView, app.options.advanced ? L"Простой вид" : L"Расширенный вид");
     if (IsZoomed(app.main)) ShowWindow(app.main, SW_RESTORE);
-    SetWindowPos(app.main, nullptr, 0, 0, app.options.advanced ? 760 : 638,
-                 app.options.advanced ? 550 : 148, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(app.main, nullptr, 0, 0, app.options.advanced ? 760 : CompactWidth,
+                 app.options.advanced ? 550 : CompactHeight, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     RECT client;
     GetClientRect(app.main, &client);
     Layout(app, client);
     UpdateMode(app);
     InvalidateRect(app.main, nullptr, TRUE);
+}
+
+void ShowMoreMenu(App& app) {
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    AppendMenuW(menu, MF_STRING, SwitchView, L"Расширенный вид");
+    AppendMenuW(menu, MF_STRING, Settings, L"Настройки…");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    const UINT exportFlags = MF_STRING | (app.image ? MF_ENABLED : MF_GRAYED);
+    AppendMenuW(menu, exportFlags, Save, L"Сохранить PNG…");
+    AppendMenuW(menu, exportFlags, Copy, L"Копировать");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, About, L"О программе");
+    RECT anchor;
+    GetWindowRect(GetDlgItem(app.main, More), &anchor);
+    const UINT command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTALIGN, anchor.right,
+                                       anchor.bottom, 0, app.main, nullptr);
+    DestroyMenu(menu);
+    if (command) PostMessageW(app.main, WM_COMMAND, MAKEWPARAM(command, 0), 0);
 }
 
 void OpenSettings(App& app) {
@@ -719,6 +847,13 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         if (HIWORD(wParam) == BN_CLICKED) {
             switch (LOWORD(wParam)) {
             case Pick: BeginSelection(*app); return 0;
+            case More: ShowMoreMenu(*app); return 0;
+            case OpenFolder: {
+                wchar_t directory[MAX_PATH];
+                if (CaptureFolder(*app, directory)) OpenDirectory(*app, directory);
+                else StatusText(*app, L"Папка со снимками недоступна.");
+                return 0;
+            }
             case Pointer: app->options.pointer = Checked(*app, Pointer); SaveOptions(app->options); return 0;
             case SwitchView:
                 app->options.advanced = !app->options.advanced;
@@ -735,7 +870,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
                 if (app->image) StatusText(*app, CopyImage(hwnd, *app->image)
                                           ? L"Снимок скопирован." : L"Не удалось открыть буфер обмена.");
                 return 0;
-            case About: ShellAboutW(hwnd, L"SnapXP", L"Версия 0.3.1\nСнимки окон и экрана", app->icon); return 0;
+            case About: ShellAboutW(hwnd, L"SnapXP", L"Версия 0.3.2\nСнимки окон и экрана", app->icon); return 0;
             }
         }
         if (LOWORD(wParam) == Padding && HIWORD(wParam) == EN_CHANGE && app->source) RefreshImage(*app);
@@ -747,8 +882,19 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
             else if (!app->pending) BeginSelection(*app);
         }
         return 0;
+    case TrayMessage:
+        if (wParam == TrayIconId && app->trayVisible) {
+            if (lParam == NIN_BALLOONUSERCLICK || lParam == WM_LBUTTONUP) {
+                HideTray(*app);
+                OpenDirectory(*app, app->notificationFolder);
+            } else if (lParam == NIN_BALLOONHIDE || lParam == NIN_BALLOONTIMEOUT) {
+                HideTray(*app);
+            }
+        }
+        return 0;
     case WM_TIMER:
         if (wParam == CaptureTimer) FinishCapture(*app);
+        if (wParam == TrayTimer) HideTray(*app);
         return 0;
     case WM_ACTIVATE:
         if (LOWORD(wParam) != WA_INACTIVE && !app->pending && GetDlgItem(hwnd, Targets)) {
@@ -772,11 +918,12 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
     }
     case WM_GETMINMAXINFO: {
         auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
-        info->ptMinTrackSize = app->options.advanced ? POINT{650, 540} : POINT{638, 148};
-        if (!app->options.advanced) info->ptMaxTrackSize.y = 148;
+        info->ptMinTrackSize = app->options.advanced ? POINT{650, 540} : POINT{CompactWidth, CompactHeight};
+        if (!app->options.advanced) info->ptMaxTrackSize.y = CompactHeight;
         return 0;
     }
     case WM_DESTROY:
+        HideTray(*app);
         RestoreWindow(*app);
         SaveOptions(app->options);
         UnregisterHotKey(hwnd, CaptureHotkey);
