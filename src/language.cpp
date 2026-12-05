@@ -11,7 +11,6 @@ struct Translation {
 };
 
 const Translation Strings[] = {
-    {L"О программе SnapXP#SnapXP 0.4.6", L"About SnapXP#SnapXP 0.4.6"},
     {L"Программа", L"Program"},
     {L"Варианты PNG:", L"PNG variants:"},
     {L"Укажите обе стороны холста размером до 8192 пикселей.", L"Enter both canvas dimensions up to 8192 pixels."},

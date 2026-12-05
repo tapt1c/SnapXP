@@ -1294,11 +1294,16 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
                 if (app->image) StatusText(*app, CopyImage(hwnd, *app->image)
                                           ? Tr(L"Снимок скопирован.") : Tr(L"Не удалось открыть буфер обмена."));
                 return 0;
-            case About:
-                ShellAboutW(hwnd, Tr(L"О программе SnapXP#SnapXP 0.4.6"),
-                            Tr(L"Автор идеи - Daniel Myslivets\nИнструмент для создания снимков разных частей экрана"),
-                            app->icon);
+            case About: {
+                // Older ShellAbout implementations can modify their input strings.
+                wchar_t name[] = L"SnapXP 0.4.7";
+                wchar_t description[192];
+                lstrcpynW(description,
+                          Tr(L"Автор идеи - Daniel Myslivets\nИнструмент для создания снимков разных частей экрана"),
+                          ARRAYSIZE(description));
+                ShellAboutW(hwnd, name, description, app->icon);
                 return 0;
+            }
             }
         }
         if (LOWORD(wParam) == Padding && HIWORD(wParam) == EN_CHANGE && app->source) RefreshImage(*app);
