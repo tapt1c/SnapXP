@@ -50,6 +50,8 @@ struct App {
     COLORREF groupColor = 0;
     HBRUSH groupBrush = nullptr;
     ShellTheme shellTheme;
+    HBITMAP backdrop = nullptr;
+    SIZE backdropSize = {};
     HICON icon = nullptr;
     HICON smallIcon = nullptr;
     HICON folderIcon = nullptr;
@@ -856,7 +858,14 @@ COLORREF SampleGroup(HWND window, HTHEME theme, COLORREF fallback) {
     return fallback;
 }
 
+void DiscardBackdrop(App& app) {
+    if (app.backdrop) DeleteObject(app.backdrop);
+    app.backdrop = nullptr;
+    app.backdropSize = {};
+}
+
 void ResetViewTheme(App& app) {
+    DiscardBackdrop(app);
     if (app.explorerTheme) CloseThemeData(app.explorerTheme);
     if (app.toolbarTheme) CloseThemeData(app.toolbarTheme);
     app.explorerTheme = nullptr;
@@ -905,7 +914,7 @@ void ThemeSurface(HTHEME theme, HDC dc, int part, const RECT& bounds, int fallba
     }
 }
 
-void DrawGroup(App& app, HDC dc, const wchar_t* name, int top, int bottom) {
+void DrawGroup(App& app, HDC dc, int top, int bottom) {
     const RECT header = {12, top, SidebarWidth - 12, top + 24};
     const RECT body = {header.left, header.bottom, header.right, bottom};
     const bool themedBody = app.shellTheme.body == CLR_INVALID && app.explorerTheme &&
@@ -918,9 +927,6 @@ void DrawGroup(App& app, HDC dc, const wchar_t* name, int top, int bottom) {
         ThemeSurface(app.explorerTheme, dc, EBP_NORMALGROUPHEAD, header, COLOR_BTNFACE);
         if (!app.explorerTheme) FrameRect(dc, &header, GetSysColorBrush(COLOR_3DSHADOW));
     }
-    const COLORREF text = app.shellTheme.headingText != CLR_INVALID ? app.shellTheme.headingText :
-                          PartColor(app.explorerTheme, EBP_NORMALGROUPHEAD, TMT_TEXTCOLOR, COLOR_BTNTEXT);
-    Label(dc, app.headingFont, name, header.left + 8, header.top + 5, text);
 }
 
 Gdiplus::Color PreviewTile(int baseColor, int tintColor, int tintPercent) {
@@ -933,8 +939,7 @@ Gdiplus::Color PreviewTile(int baseColor, int tintColor, int tintPercent) {
                           mix(GetBValue(base), GetBValue(tint)));
 }
 
-void DrawPreview(App& app, HDC dc, RECT client) {
-    if (!app.options.advanced) return;
+void DrawBackdrop(App& app, HDC dc, const RECT& client) {
     FillRect(dc, &client, GetSysColorBrush(COLOR_WINDOW));
 
     const RECT toolbar = {0, 0, client.right, ToolbarHeight};
@@ -955,11 +960,41 @@ void DrawPreview(App& app, HDC dc, RECT client) {
                                               Gdiplus::LinearGradientModeVertical);
         surface.FillRectangle(&gradient, area);
     }
-    DrawGroup(app, dc, L"Захват", 57, 356);
-    DrawGroup(app, dc, L"Оформление", 366, 461);
+    DrawGroup(app, dc, 57, 356);
+    DrawGroup(app, dc, 366, 461);
 
     const RECT footer = {SidebarWidth, client.bottom - 39, client.right, client.bottom};
     FillRect(dc, &footer, GetSysColorBrush(COLOR_BTNFACE));
+}
+
+bool CopyBackdrop(App& app, HDC target, const RECT& client, const RECT& clip) {
+    if (!app.backdrop || app.backdropSize.cx != client.right || app.backdropSize.cy != client.bottom) {
+        DiscardBackdrop(app);
+        app.backdrop = CreateCompatibleBitmap(target, client.right, client.bottom);
+        if (!app.backdrop) return false;
+    }
+    const HDC memory = CreateCompatibleDC(target);
+    if (!memory) return false;
+    const HGDIOBJ original = SelectObject(memory, app.backdrop);
+    bool copied = false;
+    if (original) {
+        if (!app.backdropSize.cx) {
+            DrawBackdrop(app, memory, client);
+            app.backdropSize = {client.right, client.bottom};
+        }
+        copied = BitBlt(target, clip.left, clip.top, clip.right - clip.left, clip.bottom - clip.top,
+                       memory, clip.left, clip.top, SRCCOPY) != FALSE;
+        SelectObject(memory, original);
+    }
+    DeleteDC(memory);
+    return copied;
+}
+
+void DrawPreview(App& app, HDC dc, const RECT& client) {
+    const COLORREF text = app.shellTheme.headingText != CLR_INVALID ? app.shellTheme.headingText :
+                          PartColor(app.explorerTheme, EBP_NORMALGROUPHEAD, TMT_TEXTCOLOR, COLOR_BTNTEXT);
+    Label(dc, app.headingFont, L"Захват", 20, 62, text);
+    Label(dc, app.headingFont, L"Оформление", 20, 371, text);
     Label(dc, app.headingFont, L"Предпросмотр", SidebarWidth + 14, 59, GetSysColor(COLOR_WINDOWTEXT));
     RECT preview = {SidebarWidth + 14, 84, client.right - 14, client.bottom - 49};
     if (IsRectEmpty(&preview)) return;
@@ -990,6 +1025,26 @@ void DrawPreview(App& app, HDC dc, RECT client) {
                                     imageWidth, imageHeight);
     graphics.DrawImage(app.image.get(), destination, 0, 0, app.image->GetWidth(), app.image->GetHeight(),
                        Gdiplus::UnitPixel);
+}
+
+void PaintExpandedView(App& app, HDC target, const RECT& client, const RECT& clip) {
+    if (IsRectEmpty(&clip)) return;
+    const HDC memory = CreateCompatibleDC(target);
+    const HBITMAP image = CreateCompatibleBitmap(target, client.right, client.bottom);
+    const HGDIOBJ original = memory && image ? SelectObject(memory, image) : nullptr;
+    if (original) {
+        if (!CopyBackdrop(app, memory, client, client)) DrawBackdrop(app, memory, client);
+        DrawPreview(app, memory, client);
+        // The paint DC owns the update region and excludes child controls.
+        BitBlt(target, clip.left, clip.top, clip.right - clip.left, clip.bottom - clip.top,
+               memory, clip.left, clip.top, SRCCOPY);
+        SelectObject(memory, original);
+    } else {
+        if (!CopyBackdrop(app, target, client, clip)) FillRect(target, &clip, GetSysColorBrush(COLOR_WINDOW));
+        DrawPreview(app, target, client);
+    }
+    if (image) DeleteObject(image);
+    if (memory) DeleteDC(memory);
 }
 
 LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -1053,7 +1108,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
                 if (app->image) StatusText(*app, CopyImage(hwnd, *app->image)
                                           ? L"Снимок скопирован." : L"Не удалось открыть буфер обмена.");
                 return 0;
-            case About: ShellAboutW(hwnd, L"SnapXP", L"Версия 0.4.0\nСнимки окон и экрана", app->icon); return 0;
+            case About: ShellAboutW(hwnd, L"SnapXP", L"Версия 0.4.1\nСнимки окон и экрана", app->icon); return 0;
             }
         }
         if (LOWORD(wParam) == Padding && HIWORD(wParam) == EN_CHANGE && app->source) RefreshImage(*app);
@@ -1111,9 +1166,16 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         break;
     case WM_PRINTCLIENT:
         if (app->options.advanced) {
-            RECT client;
+            const HDC dc = reinterpret_cast<HDC>(wParam);
+            RECT client, clip;
             GetClientRect(hwnd, &client);
-            DrawPreview(*app, reinterpret_cast<HDC>(wParam), client);
+            if (GetClipBox(dc, &clip) > NULLREGION && IntersectRect(&clip, &clip, &client)) {
+                if (lParam & PRF_CHILDREN) PaintExpandedView(*app, dc, client, clip);
+                // Themed children ask for the parent's backdrop in their own, translated DC.
+                else if (!CopyBackdrop(*app, dc, client, clip)) {
+                    FillRect(dc, &clip, GetSysColorBrush(COLOR_WINDOW));
+                }
+            }
             return 0;
         }
         break;
@@ -1125,7 +1187,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         HDC dc = BeginPaint(hwnd, &paint);
         RECT client;
         GetClientRect(hwnd, &client);
-        DrawPreview(*app, dc, client);
+        if (app->options.advanced) PaintExpandedView(*app, dc, client, paint.rcPaint);
         EndPaint(hwnd, &paint);
         return 0;
     }
@@ -1136,6 +1198,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         return 0;
     }
     case WM_DESTROY:
+        DiscardBackdrop(*app);
         if (app->groupBrush) DeleteObject(app->groupBrush);
         app->groupBrush = nullptr;
         if (app->explorerTheme) CloseThemeData(app->explorerTheme);
