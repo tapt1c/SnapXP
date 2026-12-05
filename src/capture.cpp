@@ -60,14 +60,31 @@ Screenshot Capture(HWND target, const RECT& bounds, bool screenPixels, bool curs
     HDC screen = GetDC(nullptr);
     if (!screen) return {};
     Surface surface(screen, width, height);
+    const size_t count = static_cast<size_t>(width) * height;
+    constexpr DWORD untouched = 0x5a31de94;
+    const bool isolated = target && !screenPixels;
     bool drawn = false;
-    if (surface.pixels) {
-        if (target && !screenPixels) drawn = PrintWindow(target, surface.dc, 0) != FALSE;
-        if (!drawn) {
-            drawn = BitBlt(surface.dc, 0, 0, width, height, screen, bounds.left, bounds.top,
-                           SRCCOPY | CAPTUREBLT) != FALSE;
+    if (surface.pixels && isolated) {
+        std::fill_n(surface.pixels, count, untouched);
+        DWORD_PTR reply;
+        // A successful PrintWindow return alone does not mean the target drew anything.
+        if (SendMessageTimeoutW(target, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 300, &reply)) {
+            PrintWindow(target, surface.dc, 0);
+            GdiFlush();
+            drawn = std::any_of(surface.pixels, surface.pixels + count,
+                                [](DWORD pixel) { return pixel != untouched; });
+            if (!drawn) {
+                SendMessageTimeoutW(target, WM_PRINT, reinterpret_cast<WPARAM>(surface.dc),
+                                    PRF_NONCLIENT | PRF_CLIENT | PRF_ERASEBKGND | PRF_CHILDREN,
+                                    SMTO_ABORTIFHUNG, 500, &reply);
+                GdiFlush();
+                drawn = std::any_of(surface.pixels, surface.pixels + count,
+                                    [](DWORD pixel) { return pixel != untouched; });
+            }
         }
-        if (drawn && cursor) DrawPointer(surface.dc, bounds);
+    } else if (surface.pixels) {
+        drawn = BitBlt(surface.dc, 0, 0, width, height, screen, bounds.left, bounds.top,
+                       SRCCOPY | CAPTUREBLT) != FALSE;
         GdiFlush();
     }
     ReleaseDC(nullptr, screen);
@@ -78,7 +95,8 @@ Screenshot Capture(HWND target, const RECT& bounds, bool screenPixels, bool curs
     for (LONG y = 0; y < height; ++y) {
         for (LONG x = 0; x < width; ++x) {
             DWORD& pixel = surface.pixels[y * width + x];
-            pixel = !shaped || PtInRegion(region, x, y) ? pixel | 0xff000000 : 0;
+            const bool painted = !isolated || pixel != untouched;
+            pixel = painted && (!shaped || PtInRegion(region, x, y)) ? pixel | 0xff000000 : 0;
         }
     }
     if (region) DeleteObject(region);
@@ -87,6 +105,22 @@ Screenshot Capture(HWND target, const RECT& bounds, bool screenPixels, bool curs
                 reinterpret_cast<BYTE*>(surface.pixels));
     Screenshot copy(view.Clone(0, 0, width, height, PixelFormat32bppARGB));
     if (!copy || copy->GetLastStatus() != Ok) return {};
+    if (cursor) {
+        // Draw into a separate surface so GDI cannot clear the screenshot alpha.
+        Surface overlay(nullptr, width, height);
+        if (overlay.pixels) {
+            std::fill_n(overlay.pixels, count, untouched);
+            DrawPointer(overlay.dc, bounds);
+            GdiFlush();
+            for (size_t i = 0; i < count; ++i) {
+                overlay.pixels[i] = overlay.pixels[i] == untouched ? 0 : overlay.pixels[i] | 0xff000000;
+            }
+            Bitmap pointer(width, height, width * 4, PixelFormat32bppARGB,
+                           reinterpret_cast<BYTE*>(overlay.pixels));
+            Graphics graphics(copy.get());
+            graphics.DrawImage(&pointer, 0, 0, width, height);
+        }
+    }
     return copy;
 }
 

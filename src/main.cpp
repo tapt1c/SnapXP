@@ -10,7 +10,7 @@
 namespace {
 enum Control {
     Pick = 100, Mode, Delay, Padding, Pointer, VisiblePixels, Transparent, Shadow,
-    Background, Save, Copy, About, Status
+    Background, Save, Copy, About, Status, Targets, Reload, Instructions
 };
 enum CaptureMode { Window, Element, Area };
 constexpr UINT_PTR CaptureTimer = 1;
@@ -25,6 +25,8 @@ struct App {
     HWND picker = nullptr;
     HWND outline = nullptr;
     HWND target = nullptr;
+    HFONT font = nullptr;
+    HFONT headingFont = nullptr;
     HICON icon = nullptr;
     HICON folderIcon = nullptr;
     HICON copyIcon = nullptr;
@@ -60,12 +62,62 @@ RECT AreaBounds(POINT start, POINT end) {
             std::max(start.x, end.x) + 1, std::max(start.y, end.y) + 1};
 }
 
+bool IsCaptureWindow(App& app, HWND window) {
+    if (!window || window == app.main || window == app.picker || window == app.outline ||
+        window == GetShellWindow() || window == GetDesktopWindow() ||
+        !IsWindowVisible(window) || IsIconic(window)) return false;
+    const LONG style = GetWindowLongW(window, GWL_EXSTYLE);
+    if (style & (WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT)) return false;
+    wchar_t kind[64] = {};
+    GetClassNameW(window, kind, ARRAYSIZE(kind));
+    return lstrcmpW(kind, L"Shell_TrayWnd") && lstrcmpW(kind, L"Shell_SecondaryTrayWnd") &&
+           lstrcmpW(kind, L"Progman") && lstrcmpW(kind, L"WorkerW");
+}
+
+HWND SelectedWindow(App& app) {
+    const LRESULT index = SendDlgItemMessageW(app.main, Targets, LB_GETCURSEL, 0, 0);
+    if (index == LB_ERR) return nullptr;
+    return reinterpret_cast<HWND>(SendDlgItemMessageW(app.main, Targets, LB_GETITEMDATA, index, 0));
+}
+
+void UpdateMode(App& app) {
+    const LRESULT mode = SendDlgItemMessageW(app.main, Mode, CB_GETCURSEL, 0, 0);
+    const bool usesList = mode == Window;
+    EnableWindow(GetDlgItem(app.main, Targets), usesList);
+    EnableWindow(GetDlgItem(app.main, Reload), usesList);
+    EnableWindow(GetDlgItem(app.main, VisiblePixels), mode != Area);
+    EnableWindow(GetDlgItem(app.main, Pick), !usesList || SelectedWindow(app));
+    SetDlgItemTextW(app.main, Pick, usesList ? L"Снять окно" :
+                    mode == Area ? L"Выделить область" : L"Выбрать элемент");
+    SetDlgItemTextW(app.main, Instructions, usesList && !SelectedWindow(app) ?
+                    L"Откройте окно приложения и обновите список." : usesList ? L"Выберите нужное окно из списка." :
+                    mode == Area ? L"Выделите область мышью. Esc — отмена." :
+                    L"Щёлкните по элементу окна. Esc — отмена.");
+}
+
+void ReloadWindows(App& app) {
+    HWND previous = SelectedWindow(app);
+    SendDlgItemMessageW(app.main, Targets, LB_RESETCONTENT, 0, 0);
+    int selected = -1;
+    for (HWND window = GetTopWindow(nullptr); window; window = GetWindow(window, GW_HWNDNEXT)) {
+        if (!IsCaptureWindow(app, window)) continue;
+        wchar_t title[256];
+        if (!GetWindowTextW(window, title, ARRAYSIZE(title))) continue;
+        const LRESULT index = SendDlgItemMessageW(app.main, Targets, LB_ADDSTRING, 0,
+                                                  reinterpret_cast<LPARAM>(title));
+        if (index < 0) continue;
+        SendDlgItemMessageW(app.main, Targets, LB_SETITEMDATA, index, reinterpret_cast<LPARAM>(window));
+        if (window == previous) selected = static_cast<int>(index);
+    }
+    const LRESULT count = SendDlgItemMessageW(app.main, Targets, LB_GETCOUNT, 0, 0);
+    if (count > 0) SendDlgItemMessageW(app.main, Targets, LB_SETCURSEL, std::max(0, selected), 0);
+    UpdateMode(app);
+}
+
 HWND WindowAt(App& app, POINT point, RECT& bounds) {
     for (HWND window = GetTopWindow(nullptr); window; window = GetWindow(window, GW_HWNDNEXT)) {
-        if (window == app.picker || window == app.outline || window == app.main ||
-            !IsWindowVisible(window) || IsIconic(window) ||
-            (GetWindowLongW(window, GWL_EXSTYLE) & WS_EX_TRANSPARENT) ||
-            !GetWindowRect(window, &bounds) || !PtInRect(&bounds, point)) continue;
+        if (!IsCaptureWindow(app, window) || !GetWindowRect(window, &bounds) ||
+            !PtInRect(&bounds, point)) continue;
         HRGN region = CreateRectRgn(0, 0, 0, 0);
         const bool inside = !region || GetWindowRgn(window, region) == ERROR ||
                             PtInRegion(region, point.x - bounds.left, point.y - bounds.top);
@@ -137,10 +189,10 @@ void RefreshImage(App& app) {
     EnableWindow(GetDlgItem(app.main, Background), !Checked(app, Transparent));
     if (app.image) {
         wchar_t size[64];
-        swprintf(size, 64, L"%u x %u px", app.image->GetWidth(), app.image->GetHeight());
+        swprintf(size, 64, L"%u × %u пикс.", app.image->GetWidth(), app.image->GetHeight());
         StatusText(app, size);
     } else {
-        StatusText(app, app.source ? L"Could not compose the image." : L"Choose a capture mode to get started.");
+        StatusText(app, app.source ? L"Не удалось оформить снимок." : L"Ctrl+Print Screen — снять активное окно");
     }
     InvalidateRect(app.main, nullptr, FALSE);
 }
@@ -155,8 +207,9 @@ void FinishCapture(App& app) {
         captured = Capture(app.target, bounds, app.screenPixels, app.includeCursor);
     }
     SetBusy(app, false);
+    ReloadWindows(app);
     if (!captured) {
-        StatusText(app, L"Capture failed. Try visible screen pixels or select an area.");
+        StatusText(app, L"Снимок не получен. Попробуйте режим «Видимые пиксели экрана».");
         return;
     }
     app.source = std::move(captured);
@@ -175,21 +228,34 @@ void EndSelection(App& app, bool accepted) {
     if (!SetTimer(app.main, CaptureTimer, delay + 120, nullptr)) FinishCapture(app);
 }
 
-void BeginSelection(App& app) {
+void BeginSelection(App& app, HWND activeWindow = nullptr) {
     if (app.pending || !IsWindowEnabled(app.main)) return;
     const LRESULT selection = SendDlgItemMessageW(app.main, Mode, CB_GETCURSEL, 0, 0);
-    app.mode = selection == CB_ERR ? Window : static_cast<CaptureMode>(selection);
+    app.mode = activeWindow || selection == CB_ERR ? Window : static_cast<CaptureMode>(selection);
     app.target = nullptr;
     app.dragging = false;
     SetRectEmpty(&app.bounds);
-    app.screenPixels = Checked(app, VisiblePixels);
+    app.screenPixels = app.mode == Area || Checked(app, VisiblePixels);
     app.includeCursor = Checked(app, Pointer);
+    if (app.mode == Window) {
+        app.target = activeWindow ? activeWindow : SelectedWindow(app);
+        if (!IsCaptureWindow(app, app.target) || !GetWindowRect(app.target, &app.bounds)) {
+            ReloadWindows(app);
+            StatusText(app, L"Окно закрылось или свёрнуто. Выберите другое окно.");
+            return;
+        }
+        SetBusy(app, true);
+        if (app.screenPixels) SetForegroundWindow(app.target);
+        EndSelection(app, true);
+        return;
+    }
     app.pending = true;
     SetWindowPos(app.picker, HWND_TOPMOST, GetSystemMetrics(SM_XVIRTUALSCREEN),
                  GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN),
                  GetSystemMetrics(SM_CYVIRTUALSCREEN), SWP_SHOWWINDOW);
     SetForegroundWindow(app.picker);
     ShowWindow(app.main, SW_HIDE);
+    SetCapture(app.picker);
     POINT point;
     if (GetCursorPos(&point)) UpdateSelection(app, point);
 }
@@ -211,12 +277,14 @@ LRESULT CALLBACK PickerProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         if (message == WM_LBUTTONDOWN && app->mode == Area) {
             app->dragging = true;
             app->anchor = point;
-            SetCapture(hwnd);
         }
         UpdateSelection(*app, point);
         if (message == WM_LBUTTONUP && (app->mode != Area || app->dragging)) {
-            if (GetCapture() == hwnd) ReleaseCapture();
-            EndSelection(*app, true);
+            if (!IsRectEmpty(&app->bounds)) {
+                if (GetCapture() == hwnd) ReleaseCapture();
+                if (app->screenPixels && app->target) SetForegroundWindow(GetAncestor(app->target, GA_ROOT));
+                EndSelection(*app, true);
+            }
         }
         return 0;
     }
@@ -247,33 +315,44 @@ HWND ControlAt(App& app, const wchar_t* type, const wchar_t* text, DWORD style,
     HWND control = CreateWindowExW(0, type, text, WS_CHILD | WS_VISIBLE | style, x, y, width, height,
                                    app.main, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
                                    app.instance, nullptr);
-    SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
+    SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(app.font), TRUE);
     return control;
 }
 
 void AddControls(App& app) {
-    HWND mode = ControlAt(app, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, Mode, 12, 12, 151, 110);
-    for (const wchar_t* label : {L"Window", L"Control", L"Screen region"}) {
+    HWND mode = ControlAt(app, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, Mode, 20, 92, 250, 140);
+    for (const wchar_t* label : {L"Окно приложения", L"Элемент окна", L"Область экрана"}) {
         SendMessageW(mode, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
     }
     SendMessageW(mode, CB_SETCURSEL, 0, 0);
-    ControlAt(app, L"BUTTON", L"&Capture", WS_TABSTOP, Pick, 173, 10, 95, 25);
-    ControlAt(app, L"STATIC", L"Ctrl+Print Screen", 0, 0, 279, 16, 120, 18);
-    ControlAt(app, L"STATIC", L"Delay (s)", 0, 0, 12, 48, 62, 18);
-    HWND delay = ControlAt(app, L"EDIT", L"0", WS_TABSTOP | WS_BORDER | ES_NUMBER, Delay, 77, 44, 37, 22);
+    ControlAt(app, L"STATIC", L"", 0, Instructions, 20, 121, 250, 20);
+    ControlAt(app, L"LISTBOX", L"", WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_TABSTOP,
+              Targets, 20, 143, 250, 99);
+    ControlAt(app, L"BUTTON", L"Обновить", WS_TABSTOP, Reload, 20, 250, 84, 27);
+    ControlAt(app, L"BUTTON", L"Снять окно", BS_DEFPUSHBUTTON | WS_TABSTOP, Pick, 112, 250, 158, 27);
+
+    ControlAt(app, L"BUTTON", L"Видимые пиксели экрана", BS_AUTOCHECKBOX | WS_TABSTOP,
+              VisiblePixels, 20, 286, 250, 21);
+    ControlAt(app, L"BUTTON", L"Включить указатель мыши", BS_AUTOCHECKBOX | WS_TABSTOP,
+              Pointer, 20, 310, 250, 21);
+    ControlAt(app, L"STATIC", L"Задержка, с", 0, 0, 20, 340, 82, 20);
+    HWND delay = ControlAt(app, L"EDIT", L"0", WS_TABSTOP | WS_BORDER | ES_NUMBER,
+                           Delay, 108, 336, 46, 22);
     SendMessageW(delay, EM_SETLIMITTEXT, 2, 0);
-    ControlAt(app, L"STATIC", L"Padding (px)", 0, 0, 127, 48, 80, 18);
-    HWND padding = ControlAt(app, L"EDIT", L"12", WS_TABSTOP | WS_BORDER | ES_NUMBER, Padding, 212, 44, 47, 22);
+
+    ControlAt(app, L"BUTTON", L"Прозрачный фон", BS_AUTOCHECKBOX | WS_TABSTOP,
+              Transparent, 20, 395, 135, 23);
+    ControlAt(app, L"BUTTON", L"Тень", BS_AUTOCHECKBOX | WS_TABSTOP, Shadow, 160, 395, 104, 23);
+    ControlAt(app, L"STATIC", L"Отступ, пикс.", 0, 0, 20, 429, 84, 20);
+    HWND padding = ControlAt(app, L"EDIT", L"0", WS_TABSTOP | WS_BORDER | ES_NUMBER,
+                             Padding, 108, 426, 46, 22);
     SendMessageW(padding, EM_SETLIMITTEXT, 3, 0);
-    ControlAt(app, L"BUTTON", L"Include pointer", BS_AUTOCHECKBOX | WS_TABSTOP, Pointer, 278, 44, 140, 22);
-    ControlAt(app, L"BUTTON", L"Visible screen pixels", BS_AUTOCHECKBOX | WS_TABSTOP, VisiblePixels, 424, 44, 145, 22);
-    ControlAt(app, L"BUTTON", L"Transparent background", BS_AUTOCHECKBOX | WS_TABSTOP, Transparent, 12, 72, 173, 22);
-    ControlAt(app, L"BUTTON", L"Shadow", BS_AUTOCHECKBOX | WS_TABSTOP, Shadow, 193, 72, 73, 22);
-    ControlAt(app, L"BUTTON", L"Background...", WS_TABSTOP, Background, 278, 71, 110, 24);
-    ControlAt(app, L"BUTTON", L"Save PNG...", WS_TABSTOP, Save, 12, 104, 100, 26);
-    ControlAt(app, L"BUTTON", L"Copy", WS_TABSTOP, Copy, 122, 104, 77, 26);
-    ControlAt(app, L"BUTTON", L"About", WS_TABSTOP, About, 209, 104, 79, 26);
-    ControlAt(app, L"STATIC", L"", SS_ENDELLIPSIS, Status, 12, 141, 555, 19);
+    ControlAt(app, L"BUTTON", L"Цвет фона", WS_TABSTOP, Background, 160, 425, 110, 26);
+
+    ControlAt(app, L"BUTTON", L"Сохранить PNG…", WS_TABSTOP, Save, 0, 0, 136, 28);
+    ControlAt(app, L"BUTTON", L"Копировать", WS_TABSTOP, Copy, 0, 0, 112, 28);
+    ControlAt(app, L"BUTTON", L"О программе", WS_TABSTOP, About, 0, 0, 108, 28);
+    ControlAt(app, L"STATIC", L"", SS_ENDELLIPSIS, Status, 0, 0, 380, 19);
     CheckDlgButton(app.main, Transparent, BST_CHECKED);
     const int buttons[] = {Save, Copy, About};
     const HICON icons[] = {app.folderIcon, app.copyIcon, app.helpIcon};
@@ -290,6 +369,7 @@ void AddControls(App& app) {
                                 reinterpret_cast<LPARAM>(&layout));
         }
     }
+    ReloadWindows(app);
     RefreshImage(app);
 }
 
@@ -304,7 +384,7 @@ void ExportPng(App& app) {
     dialog.lpstrDefExt = L"png";
     dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     if (GetSaveFileNameW(&dialog)) {
-        StatusText(app, SavePng(*app.image, path) ? L"PNG saved." : L"Could not save the PNG.");
+        StatusText(app, SavePng(*app.image, path) ? L"PNG сохранён." : L"Не удалось сохранить PNG.");
     }
 }
 
@@ -322,16 +402,50 @@ void ChooseBackground(App& app) {
     }
 }
 
+void Layout(App& app, const RECT& client) {
+    const int bottom = client.bottom;
+    MoveWindow(GetDlgItem(app.main, About), 20, bottom - 40, 108, 28, TRUE);
+    MoveWindow(GetDlgItem(app.main, Save), 300, bottom - 40, 136, 28, TRUE);
+    MoveWindow(GetDlgItem(app.main, Copy), 446, bottom - 40, 112, 28, TRUE);
+    MoveWindow(GetDlgItem(app.main, Status), 300, bottom - 70, std::max(1L, client.right - 320), 22, TRUE);
+}
+
+void Label(HDC dc, HFONT font, const wchar_t* text, int x, int y, COLORREF color) {
+    const HGDIOBJ old = SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, color);
+    TextOutW(dc, x, y, text, lstrlenW(text));
+    SelectObject(dc, old);
+}
+
 void DrawPreview(App& app, HDC dc, RECT client) {
-    RECT preview = {12, 166, client.right - 12, client.bottom - 12};
+    RECT bar = {0, 0, client.right, 58};
+    SetDCBrushColor(dc, RGB(28, 62, 103));
+    FillRect(dc, &bar, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    Label(dc, app.headingFont, L"SnapXP", 20, 13, RGB(255, 255, 255));
+    Label(dc, app.font, L"Снимки окон и экрана", 123, 24, RGB(223, 236, 250));
+    const COLORREF text = GetSysColor(COLOR_BTNTEXT);
+    Label(dc, app.headingFont, L"Захват", 20, 62, text);
+    Label(dc, app.headingFont, L"Оформление", 20, 366, text);
+    Label(dc, app.headingFont, L"Предпросмотр", 300, 62, text);
+
+    RECT preview = {300, 96, client.right - 20, client.bottom - 78};
     if (IsRectEmpty(&preview)) return;
+    if (!app.image) {
+        FillRect(dc, &preview, GetSysColorBrush(COLOR_WINDOW));
+        FrameRect(dc, &preview, GetSysColorBrush(COLOR_3DSHADOW));
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, GetSysColor(COLOR_WINDOWTEXT));
+        SelectObject(dc, app.font);
+        DrawTextW(dc, L"Здесь появится снимок", -1, &preview, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
+        return;
+    }
     Gdiplus::Graphics graphics(dc);
     Gdiplus::HatchBrush checker(Gdiplus::HatchStyleLargeCheckerBoard,
-                                Gdiplus::Color(220, 220, 220), Gdiplus::Color(250, 250, 250));
+                                Gdiplus::Color(220, 228, 238), Gdiplus::Color(250, 252, 255));
     int width = preview.right - preview.left;
     int height = preview.bottom - preview.top;
     graphics.FillRectangle(&checker, static_cast<int>(preview.left), static_cast<int>(preview.top), width, height);
-    if (!app.image) return;
     const double scale = std::min({1.0, width / double(app.image->GetWidth()),
                                    height / double(app.image->GetHeight())});
     const int imageWidth = std::max(1, int(app.image->GetWidth() * scale));
@@ -353,28 +467,53 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
     if (!app) return DefWindowProcW(hwnd, message, wParam, lParam);
     switch (message) {
     case WM_COMMAND:
+        if ((LOWORD(wParam) == Mode && HIWORD(wParam) == CBN_SELCHANGE) ||
+            (LOWORD(wParam) == Targets && HIWORD(wParam) == LBN_SELCHANGE)) {
+            UpdateMode(*app);
+            return 0;
+        }
+        if (LOWORD(wParam) == Targets && HIWORD(wParam) == LBN_DBLCLK) {
+            BeginSelection(*app);
+            return 0;
+        }
         if (HIWORD(wParam) == BN_CLICKED) {
             switch (LOWORD(wParam)) {
             case Pick: BeginSelection(*app); return 0;
+            case Reload: ReloadWindows(*app); return 0;
             case Transparent:
             case Shadow: RefreshImage(*app); return 0;
             case Background: ChooseBackground(*app); return 0;
             case Save: if (app->image) ExportPng(*app); return 0;
             case Copy:
                 if (app->image) StatusText(*app, CopyImage(hwnd, *app->image)
-                                          ? L"Copied to the clipboard." : L"Could not open the clipboard.");
+                                          ? L"Снимок скопирован." : L"Не удалось открыть буфер обмена.");
                 return 0;
-            case About: ShellAboutW(hwnd, L"SnapXP", L"Version 0.1.0\nWindow and screen capture", app->icon); return 0;
+            case About: ShellAboutW(hwnd, L"SnapXP", L"Версия 0.2.0\nСнимки окон и экрана", app->icon); return 0;
             }
         }
         if (LOWORD(wParam) == Padding && HIWORD(wParam) == EN_CHANGE && app->source) RefreshImage(*app);
         break;
     case WM_HOTKEY:
-        if (wParam == CaptureHotkey) BeginSelection(*app);
+        if (wParam == CaptureHotkey) {
+            HWND active = GetForegroundWindow();
+            if (IsCaptureWindow(*app, active)) BeginSelection(*app, active);
+            else if (!app->pending) BeginSelection(*app);
+        }
         return 0;
     case WM_TIMER:
         if (wParam == CaptureTimer) FinishCapture(*app);
         return 0;
+    case WM_ACTIVATE:
+        if (LOWORD(wParam) != WA_INACTIVE && !app->pending && GetDlgItem(hwnd, Targets)) {
+            ReloadWindows(*app);
+        }
+        break;
+    case WM_SIZE: {
+        RECT client;
+        GetClientRect(hwnd, &client);
+        Layout(*app, client);
+        return 0;
+    }
     case WM_PAINT: {
         PAINTSTRUCT paint;
         HDC dc = BeginPaint(hwnd, &paint);
@@ -386,7 +525,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
     }
     case WM_GETMINMAXINFO: {
         auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
-        info->ptMinTrackSize = {590, 290};
+        info->ptMinTrackSize = {650, 540};
         return 0;
     }
     case WM_DESTROY:
@@ -425,7 +564,7 @@ int Run(HINSTANCE instance, int show) {
                  LoadCursorW(nullptr, IDC_CROSS), nullptr) &&
         Register(instance, OutlineClass, DefWindowProcW, blue, nullptr, nullptr)) {
         app.main = CreateWindowExW(WS_EX_CONTROLPARENT, MainClass, L"SnapXP", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-                                   CW_USEDEFAULT, CW_USEDEFAULT, 690, 540, nullptr, nullptr, instance, &app);
+                                   CW_USEDEFAULT, CW_USEDEFAULT, 760, 550, nullptr, nullptr, instance, &app);
         if (app.main) {
             app.picker = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW, PickerClass, L"SnapXP Capture",
                                          WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, instance, &app);
@@ -435,9 +574,15 @@ int Run(HINSTANCE instance, int show) {
         if (app.main && app.picker && app.outline &&
             SetLayeredWindowAttributes(app.picker, 0, 1, LWA_ALPHA) &&
             SetLayeredWindowAttributes(app.outline, 0, 255, LWA_ALPHA)) {
+            app.font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+            app.headingFont = CreateFontW(-20, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                           0, 0, DEFAULT_QUALITY, DEFAULT_PITCH, L"Tahoma");
             AddControls(app);
+            RECT client;
+            GetClientRect(app.main, &client);
+            Layout(app, client);
             if (!RegisterHotKey(app.main, CaptureHotkey, MOD_CONTROL, VK_SNAPSHOT)) {
-                StatusText(app, L"Ctrl+Print Screen is in use. Use the Capture button.");
+                StatusText(app, L"Ctrl+Print Screen занято. Используйте кнопку захвата.");
             }
             ShowWindow(app.main, show);
             MSG message;
@@ -458,6 +603,7 @@ int Run(HINSTANCE instance, int show) {
     UnregisterClassW(PickerClass, instance);
     UnregisterClassW(MainClass, instance);
     DeleteObject(blue);
+    if (app.headingFont) DeleteObject(app.headingFont);
     for (HIMAGELIST images : app.buttonImages) {
         if (images) ImageList_Destroy(images);
     }
@@ -475,6 +621,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     if (Gdiplus::GdiplusStartup(&token, &input, nullptr) != Gdiplus::Ok) return 1;
     const int result = Run(instance, show);
     Gdiplus::GdiplusShutdown(token);
-    if (result) MessageBoxW(nullptr, L"SnapXP could not start.", L"SnapXP", MB_OK | MB_ICONERROR);
+    if (result) MessageBoxW(nullptr, L"Не удалось запустить SnapXP.", L"SnapXP", MB_OK | MB_ICONERROR);
     return result;
 }
