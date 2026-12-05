@@ -1,12 +1,15 @@
 #include "capture.h"
 #include "options.h"
 #include "resource.h"
+#include "shell_theme.h"
 
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shellapi.h>
 #include <windowsx.h>
 #include <tlhelp32.h>
+#include <uxtheme.h>
+#include <vssym32.h>
 #include <algorithm>
 #include <cwchar>
 
@@ -23,6 +26,8 @@ constexpr UINT TrayMessage = WM_APP + 1;
 constexpr UINT TrayIconId = 1;
 constexpr int CompactWidth = 514;
 constexpr int CompactHeight = 99;
+constexpr int ToolbarHeight = 46;
+constexpr int SidebarWidth = 286;
 constexpr int CaptureHotkey = 1;
 constexpr wchar_t MainClass[] = L"SnapXP.Main";
 constexpr wchar_t PickerClass[] = L"SnapXP.Picker";
@@ -36,6 +41,15 @@ struct App {
     HWND target = nullptr;
     HFONT font = nullptr;
     HFONT headingFont = nullptr;
+    HTHEME explorerTheme = nullptr;
+    HTHEME toolbarTheme = nullptr;
+    bool highContrast = false;
+    bool themed = false;
+    COLORREF sidebarStart = 0;
+    COLORREF sidebarEnd = 0;
+    COLORREF groupColor = 0;
+    HBRUSH groupBrush = nullptr;
+    ShellTheme shellTheme;
     HICON icon = nullptr;
     HICON smallIcon = nullptr;
     HICON folderIcon = nullptr;
@@ -401,7 +415,7 @@ void RefreshImage(App& app) {
         swprintf(size, 64, L"%u × %u пикс.", app.image->GetWidth(), app.image->GetHeight());
         StatusText(app, size);
     } else {
-        StatusText(app, app.source ? L"Холст слишком мал или снимок не удалось оформить." : L"Выберите режим и нажмите «Создать».");
+        StatusText(app, app.source ? L"Холст слишком мал или снимок не удалось оформить." : L"Выберите режим захвата.");
     }
     InvalidateRect(app.main, nullptr, FALSE);
 }
@@ -640,9 +654,9 @@ void AddControls(App& app) {
               VisiblePixels, 20, 286, 250, 21);
     ControlAt(app, L"BUTTON", L"Включить указатель мыши", BS_AUTOCHECKBOX | WS_TABSTOP,
               Pointer, 20, 310, 250, 21);
-    ControlAt(app, L"STATIC", L"Задержка, с", 0, DelayLabel, 20, 340, 82, 20);
+    ControlAt(app, L"STATIC", L"Задержка, с", 0, DelayLabel, 20, 334, 82, 20);
     HWND delay = ControlAt(app, L"EDIT", L"0", WS_TABSTOP | WS_BORDER | ES_NUMBER,
-                           Delay, 108, 336, 46, 22);
+                           Delay, 108, 330, 46, 22);
     SendMessageW(delay, EM_SETLIMITTEXT, 2, 0);
 
     ControlAt(app, L"BUTTON", L"Прозрачный фон", BS_AUTOCHECKBOX | WS_TABSTOP,
@@ -738,15 +752,17 @@ void ApplyOptions(App& app) {
 void Layout(App& app, const RECT& client) {
     const int bottom = client.bottom;
     if (app.options.advanced) {
-        MoveWindow(GetDlgItem(app.main, Mode), 20, 92, 250, 140, TRUE);
-        MoveWindow(GetDlgItem(app.main, Pick), 112, 250, 158, 27, TRUE);
-        MoveWindow(GetDlgItem(app.main, About), 20, bottom - 40, 108, 28, TRUE);
-        MoveWindow(GetDlgItem(app.main, Settings), 137, bottom - 40, 114, 28, TRUE);
-        MoveWindow(GetDlgItem(app.main, OpenFolder), client.right - 102, 62, 82, 27, TRUE);
-        MoveWindow(GetDlgItem(app.main, SwitchView), client.right - 145, 15, 125, 27, TRUE);
-        MoveWindow(GetDlgItem(app.main, Save), 300, bottom - 40, 136, 28, TRUE);
-        MoveWindow(GetDlgItem(app.main, Copy), 446, bottom - 40, 112, 28, TRUE);
-        MoveWindow(GetDlgItem(app.main, Status), 300, bottom - 70, std::max(1L, client.right - 320), 22, TRUE);
+        MoveWindow(GetDlgItem(app.main, Mode), 20, 92, 246, 145, TRUE);
+        MoveWindow(GetDlgItem(app.main, Targets), 20, 143, 246, 99, TRUE);
+        MoveWindow(GetDlgItem(app.main, Pick), 112, 250, 154, 27, TRUE);
+        MoveWindow(GetDlgItem(app.main, About), 20, bottom - 37, 115, 27, TRUE);
+        MoveWindow(GetDlgItem(app.main, OpenFolder), 10, 9, 87, 28, TRUE);
+        MoveWindow(GetDlgItem(app.main, Save), 103, 9, 130, 28, TRUE);
+        MoveWindow(GetDlgItem(app.main, Copy), 239, 9, 111, 28, TRUE);
+        MoveWindow(GetDlgItem(app.main, Settings), 356, 9, 111, 28, TRUE);
+        MoveWindow(GetDlgItem(app.main, SwitchView), client.right - 130, 9, 120, 28, TRUE);
+        MoveWindow(GetDlgItem(app.main, Status), SidebarWidth + 14, bottom - 31,
+                   std::max(1L, client.right - SidebarWidth - 27), 19, TRUE);
     } else {
         MoveWindow(GetDlgItem(app.main, Pick), 8, 7, 77, 24, TRUE);
         MoveWindow(GetDlgItem(app.main, Mode), 90, 8, 129, 130, TRUE);
@@ -808,37 +824,159 @@ void Label(HDC dc, HFONT font, const wchar_t* text, int x, int y, COLORREF color
     SelectObject(dc, old);
 }
 
+COLORREF Blend(COLORREF base, COLORREF tint, int percent) {
+    const auto mix = [percent](BYTE a, BYTE b) {
+        return static_cast<BYTE>((a * (100 - percent) + b * percent) / 100);
+    };
+    return RGB(mix(GetRValue(base), GetRValue(tint)), mix(GetGValue(base), GetGValue(tint)),
+               mix(GetBValue(base), GetBValue(tint)));
+}
+
+COLORREF SampleGroup(HWND window, HTHEME theme, COLORREF fallback) {
+    if (!theme) return fallback;
+    const HDC screen = GetDC(window);
+    if (!screen) return fallback;
+    const HDC memory = CreateCompatibleDC(screen);
+    const HBITMAP image = CreateCompatibleBitmap(screen, 32, 32);
+    if (memory && image) {
+        const HGDIOBJ original = SelectObject(memory, image);
+        if (original) {
+            const RECT sample = {0, 0, 32, 32};
+            FillRect(memory, &sample, GetSysColorBrush(COLOR_BTNFACE));
+            if (SUCCEEDED(DrawThemeBackground(theme, memory, EBP_NORMALGROUPBACKGROUND, 0, &sample, nullptr))) {
+                const COLORREF color = GetPixel(memory, 16, 16);
+                if (color != CLR_INVALID) fallback = color;
+            }
+            SelectObject(memory, original);
+        }
+    }
+    if (image) DeleteObject(image);
+    if (memory) DeleteDC(memory);
+    ReleaseDC(window, screen);
+    return fallback;
+}
+
+void ResetViewTheme(App& app) {
+    if (app.explorerTheme) CloseThemeData(app.explorerTheme);
+    if (app.toolbarTheme) CloseThemeData(app.toolbarTheme);
+    app.explorerTheme = nullptr;
+    app.toolbarTheme = nullptr;
+    HIGHCONTRASTW contrast = {};
+    contrast.cbSize = sizeof(contrast);
+    app.highContrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
+                       (contrast.dwFlags & HCF_HIGHCONTRASTON);
+    app.themed = IsThemeActive() && !app.highContrast;
+    if (app.themed) app.shellTheme.Load();
+    else app.shellTheme.Clear();
+    app.sidebarStart = GetSysColor(COLOR_ACTIVECAPTION);
+    app.sidebarEnd = GetSysColor(COLOR_GRADIENTACTIVECAPTION);
+    if (app.themed) {
+        app.explorerTheme = OpenThemeData(app.main, L"ExplorerBar");
+        app.toolbarTheme = OpenThemeData(app.main, L"Rebar");
+        if (HTHEME frame = OpenThemeData(app.main, L"Window")) {
+            COLORREF shade;
+            if (SUCCEEDED(GetThemeColor(frame, WP_CAPTION, CS_ACTIVE, TMT_GRADIENTCOLOR1, &shade))) {
+                app.sidebarStart = shade;
+            }
+            if (SUCCEEDED(GetThemeColor(frame, WP_CAPTION, CS_ACTIVE, TMT_GRADIENTCOLOR2, &shade))) {
+                app.sidebarEnd = shade;
+            }
+            CloseThemeData(frame);
+        }
+    }
+    const COLORREF defaultGroup = app.themed ? Blend(GetSysColor(COLOR_BTNFACE), app.sidebarStart, 10)
+                                              : GetSysColor(COLOR_BTNFACE);
+    app.groupColor = app.shellTheme.body != CLR_INVALID ? app.shellTheme.body :
+                     SampleGroup(app.main, app.explorerTheme, defaultGroup);
+    if (app.groupBrush) DeleteObject(app.groupBrush);
+    app.groupBrush = CreateSolidBrush(app.groupColor);
+    RedrawWindow(app.main, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+}
+
+COLORREF PartColor(HTHEME theme, int part, int property, int systemColor) {
+    COLORREF color;
+    if (theme && SUCCEEDED(GetThemeColor(theme, part, 0, property, &color))) return color;
+    return GetSysColor(systemColor);
+}
+
+void ThemeSurface(HTHEME theme, HDC dc, int part, const RECT& bounds, int fallback) {
+    if (!theme || FAILED(DrawThemeBackground(theme, dc, part, 0, &bounds, nullptr))) {
+        FillRect(dc, &bounds, GetSysColorBrush(fallback));
+    }
+}
+
+void DrawGroup(App& app, HDC dc, const wchar_t* name, int top, int bottom) {
+    const RECT header = {12, top, SidebarWidth - 12, top + 24};
+    const RECT body = {header.left, header.bottom, header.right, bottom};
+    const bool themedBody = app.shellTheme.body == CLR_INVALID && app.explorerTheme &&
+        SUCCEEDED(DrawThemeBackground(app.explorerTheme, dc, EBP_NORMALGROUPBACKGROUND, 0, &body, nullptr));
+    if (!themedBody) {
+        FillRect(dc, &body, app.groupBrush ? app.groupBrush : GetSysColorBrush(COLOR_BTNFACE));
+        FrameRect(dc, &body, GetSysColorBrush(COLOR_3DSHADOW));
+    }
+    if (!app.shellTheme.DrawHeading(dc, header)) {
+        ThemeSurface(app.explorerTheme, dc, EBP_NORMALGROUPHEAD, header, COLOR_BTNFACE);
+        if (!app.explorerTheme) FrameRect(dc, &header, GetSysColorBrush(COLOR_3DSHADOW));
+    }
+    const COLORREF text = app.shellTheme.headingText != CLR_INVALID ? app.shellTheme.headingText :
+                          PartColor(app.explorerTheme, EBP_NORMALGROUPHEAD, TMT_TEXTCOLOR, COLOR_BTNTEXT);
+    Label(dc, app.headingFont, name, header.left + 8, header.top + 5, text);
+}
+
+Gdiplus::Color PreviewTile(int baseColor, int tintColor, int tintPercent) {
+    const COLORREF base = GetSysColor(baseColor);
+    const COLORREF tint = GetSysColor(tintColor);
+    const auto mix = [tintPercent](BYTE a, BYTE b) {
+        return static_cast<BYTE>((a * (100 - tintPercent) + b * tintPercent) / 100);
+    };
+    return Gdiplus::Color(mix(GetRValue(base), GetRValue(tint)), mix(GetGValue(base), GetGValue(tint)),
+                          mix(GetBValue(base), GetBValue(tint)));
+}
+
 void DrawPreview(App& app, HDC dc, RECT client) {
     if (!app.options.advanced) return;
-    {
-        Gdiplus::Graphics header(dc);
-        const Gdiplus::Rect bar(0, 0, client.right, 58);
-        Gdiplus::LinearGradientBrush blue(bar, Gdiplus::Color(47, 105, 181),
-                                         Gdiplus::Color(33, 75, 135),
-                                         Gdiplus::LinearGradientModeVertical);
-        header.FillRectangle(&blue, bar);
-    }
-    Label(dc, app.headingFont, L"SnapXP", 20, 13, RGB(255, 255, 255));
-    Label(dc, app.font, L"Снимки окон и экрана", 123, 24, RGB(223, 236, 250));
-    const COLORREF text = GetSysColor(COLOR_BTNTEXT);
-    Label(dc, app.headingFont, L"Захват", 20, 62, text);
-    Label(dc, app.headingFont, L"Оформление", 20, 366, text);
-    Label(dc, app.headingFont, L"Предпросмотр", 300, 62, text);
+    FillRect(dc, &client, GetSysColorBrush(COLOR_WINDOW));
 
-    RECT preview = {300, 96, client.right - 20, client.bottom - 78};
+    const RECT toolbar = {0, 0, client.right, ToolbarHeight};
+    ThemeSurface(app.toolbarTheme, dc, RP_BACKGROUND, toolbar, COLOR_BTNFACE);
+    const RECT divider = {0, ToolbarHeight - 1, client.right, ToolbarHeight};
+    FillRect(dc, &divider, GetSysColorBrush(COLOR_3DSHADOW));
+
+    const RECT sidebar = {0, ToolbarHeight, SidebarWidth, client.bottom};
+    FillRect(dc, &sidebar, GetSysColorBrush(COLOR_BTNFACE));
+    if (app.themed && !app.shellTheme.DrawSidebar(dc, sidebar) && (!app.explorerTheme ||
+        FAILED(DrawThemeBackground(app.explorerTheme, dc, EBP_HEADERBACKGROUND, 0, &sidebar, nullptr)))) {
+        Gdiplus::Graphics surface(dc);
+        const Gdiplus::Rect area(sidebar.left, sidebar.top, SidebarWidth, sidebar.bottom - sidebar.top);
+        const auto color = [](COLORREF value) {
+            return Gdiplus::Color(GetRValue(value), GetGValue(value), GetBValue(value));
+        };
+        Gdiplus::LinearGradientBrush gradient(area, color(app.sidebarStart), color(app.sidebarEnd),
+                                              Gdiplus::LinearGradientModeVertical);
+        surface.FillRectangle(&gradient, area);
+    }
+    DrawGroup(app, dc, L"Захват", 57, 356);
+    DrawGroup(app, dc, L"Оформление", 366, 461);
+
+    const RECT footer = {SidebarWidth, client.bottom - 39, client.right, client.bottom};
+    FillRect(dc, &footer, GetSysColorBrush(COLOR_BTNFACE));
+    Label(dc, app.headingFont, L"Предпросмотр", SidebarWidth + 14, 59, GetSysColor(COLOR_WINDOWTEXT));
+    RECT preview = {SidebarWidth + 14, 84, client.right - 14, client.bottom - 49};
     if (IsRectEmpty(&preview)) return;
+    FrameRect(dc, &preview, GetSysColorBrush(COLOR_3DSHADOW));
+    InflateRect(&preview, -1, -1);
     if (!app.image) {
-        FillRect(dc, &preview, GetSysColorBrush(COLOR_WINDOW));
-        FrameRect(dc, &preview, GetSysColorBrush(COLOR_3DSHADOW));
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, GetSysColor(COLOR_WINDOWTEXT));
-        SelectObject(dc, app.font);
+        const HGDIOBJ oldFont = SelectObject(dc, app.font);
         DrawTextW(dc, L"Здесь появится снимок", -1, &preview, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
+        SelectObject(dc, oldFont);
         return;
     }
     Gdiplus::Graphics graphics(dc);
     Gdiplus::HatchBrush checker(Gdiplus::HatchStyleLargeCheckerBoard,
-                                Gdiplus::Color(220, 228, 238), Gdiplus::Color(250, 252, 255));
+                                PreviewTile(COLOR_WINDOW, COLOR_WINDOWTEXT, app.highContrast ? 35 : 16),
+                                PreviewTile(COLOR_WINDOW, COLOR_WINDOWTEXT, 0));
     int width = preview.right - preview.left;
     int height = preview.bottom - preview.top;
     graphics.FillRectangle(&checker, static_cast<int>(preview.left), static_cast<int>(preview.top), width, height);
@@ -915,7 +1053,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
                 if (app->image) StatusText(*app, CopyImage(hwnd, *app->image)
                                           ? L"Снимок скопирован." : L"Не удалось открыть буфер обмена.");
                 return 0;
-            case About: ShellAboutW(hwnd, L"SnapXP", L"Версия 0.3.3\nСнимки окон и экрана", app->icon); return 0;
+            case About: ShellAboutW(hwnd, L"SnapXP", L"Версия 0.4.0\nСнимки окон и экрана", app->icon); return 0;
             }
         }
         if (LOWORD(wParam) == Padding && HIWORD(wParam) == EN_CHANGE && app->source) RefreshImage(*app);
@@ -952,6 +1090,36 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         Layout(*app, client);
         return 0;
     }
+    case WM_THEMECHANGED:
+    case WM_SYSCOLORCHANGE:
+    case WM_SETTINGCHANGE:
+        ResetViewTheme(*app);
+        return DefWindowProcW(hwnd, message, wParam, lParam);
+    case WM_CTLCOLORBTN:
+    case WM_CTLCOLORSTATIC:
+        if (app->options.advanced) {
+            const int id = GetDlgCtrlID(reinterpret_cast<HWND>(lParam));
+            if (id == Instructions || id == DelayLabel || id == PaddingLabel ||
+                id == Pointer || id == VisiblePixels || id == Transparent || id == Shadow) {
+                const HDC dc = reinterpret_cast<HDC>(wParam);
+                SetBkColor(dc, app->groupColor);
+                SetTextColor(dc, PartColor(app->explorerTheme, EBP_NORMALGROUPBACKGROUND,
+                                           TMT_TEXTCOLOR, COLOR_BTNTEXT));
+                return reinterpret_cast<LRESULT>(app->groupBrush ? app->groupBrush : GetSysColorBrush(COLOR_BTNFACE));
+            }
+        }
+        break;
+    case WM_PRINTCLIENT:
+        if (app->options.advanced) {
+            RECT client;
+            GetClientRect(hwnd, &client);
+            DrawPreview(*app, reinterpret_cast<HDC>(wParam), client);
+            return 0;
+        }
+        break;
+    case WM_ERASEBKGND:
+        if (app->options.advanced) return TRUE;
+        break;
     case WM_PAINT: {
         PAINTSTRUCT paint;
         HDC dc = BeginPaint(hwnd, &paint);
@@ -968,6 +1136,12 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         return 0;
     }
     case WM_DESTROY:
+        if (app->groupBrush) DeleteObject(app->groupBrush);
+        app->groupBrush = nullptr;
+        if (app->explorerTheme) CloseThemeData(app->explorerTheme);
+        if (app->toolbarTheme) CloseThemeData(app->toolbarTheme);
+        app->explorerTheme = nullptr;
+        app->toolbarTheme = nullptr;
         HideTray(*app);
         RestoreWindow(*app);
         SaveOptions(app->options);
@@ -1026,11 +1200,12 @@ int Run(HINSTANCE instance, int show) {
             SetLayeredWindowAttributes(app.picker, 0, 1, LWA_ALPHA) &&
             SetLayeredWindowAttributes(app.outline, 0, 255, LWA_ALPHA)) {
             app.font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
-            app.headingFont = CreateFontW(-20, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            app.headingFont = CreateFontW(-14, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                            0, 0, DEFAULT_QUALITY, DEFAULT_PITCH, L"Tahoma");
             AddControls(app);
             ApplyOptions(app);
             ApplyView(app);
+            ResetViewTheme(app);
             if (!RegisterCaptureKey(app.main, CaptureHotkey, app.options.hotkey)) {
                 StatusText(app, L"Горячая клавиша занята. Используйте кнопку захвата.");
             }
