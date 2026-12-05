@@ -18,3 +18,4 @@
 #define IDI_SNAPXP 100
 #define IDC_STARTUP 226
 #define IDC_CLOSE_TO_TRAY 227
+#define IDC_LANGUAGE 228

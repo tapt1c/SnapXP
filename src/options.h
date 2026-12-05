@@ -1,6 +1,7 @@
 #pragma once
 #include <windows.h>
 #include <commctrl.h>
+#include "language.h"
 
 enum OutputMode { ManualOutput, DiskOutput, ClipboardOutput };
 enum FrameStyle { CurrentFrame, LightFrame, DarkFrame, TransparentFrame, MaskFrame };
@@ -20,6 +21,7 @@ struct Options {
     BOOL centered = FALSE;
     BOOL advanced = FALSE;
     BOOL closeToTray = TRUE;
+    Language language = Language::Russian;
 };
 
 bool EditOptions(HWND owner, HINSTANCE instance, Options& options, int hotkeyId);

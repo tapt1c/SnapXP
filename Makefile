@@ -15,5 +15,5 @@ $(BUILD_DIR):
 $(BUILD_DIR)/snapxp.res: src/snapxp.rc src/snapxp.manifest src/resource.h src/snapxp.ico | $(BUILD_DIR)
 	$(WINDRES) -i $< -O coff -o $@
 
-$(BUILD_DIR)/SnapXP.exe: src/main.cpp src/capture.cpp src/capture.h src/options.cpp src/options.h src/shell_theme.cpp src/shell_theme.h src/resource.h $(BUILD_DIR)/snapxp.res
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(LDFLAGS) src/main.cpp src/capture.cpp src/options.cpp src/shell_theme.cpp $(BUILD_DIR)/snapxp.res $(LDLIBS) -o $@
+$(BUILD_DIR)/SnapXP.exe: src/main.cpp src/capture.cpp src/capture.h src/options.cpp src/options.h src/language.cpp src/language.h src/shell_theme.cpp src/shell_theme.h src/resource.h $(BUILD_DIR)/snapxp.res
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(LDFLAGS) src/main.cpp src/capture.cpp src/options.cpp src/language.cpp src/shell_theme.cpp $(BUILD_DIR)/snapxp.res $(LDLIBS) -o $@

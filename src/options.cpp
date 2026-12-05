@@ -71,7 +71,7 @@ void UpdateOutputControls(HWND dialog) {
 void BrowseFolder(HWND dialog) {
     BROWSEINFOW browse = {};
     browse.hwndOwner = dialog;
-    browse.lpszTitle = L"Куда сохранять PNG?";
+    browse.lpszTitle = Tr(L"Куда сохранять PNG?");
     browse.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
     PIDLIST_ABSOLUTE folder = SHBrowseForFolderW(&browse);
     if (!folder) return;
@@ -91,6 +91,8 @@ bool Apply(HWND dialog, DialogState& state) {
     next.delay = GetDlgItemInt(dialog, IDC_DELAY, nullptr, FALSE);
     next.pointer = OptionChecked(dialog, IDC_POINTER);
     next.closeToTray = OptionChecked(dialog, IDC_CLOSE_TO_TRAY);
+    next.language = SendDlgItemMessageW(dialog, IDC_LANGUAGE, CB_GETCURSEL, 0, 0) == 1
+        ? Language::English : Language::Russian;
     next.standardSmoothing = OptionChecked(dialog, IDC_CLEARTYPE);
     next.noSystemShadow = OptionChecked(dialog, IDC_NATIVE_SHADOW);
     next.centered = OptionChecked(dialog, IDC_CENTER);
@@ -104,19 +106,19 @@ bool Apply(HWND dialog, DialogState& state) {
     wchar_t defaultFolder[MAX_PATH];
     if (DocumentsFolder(defaultFolder, false) && !lstrcmpiW(next.folder, defaultFolder)) next.folder[0] = L'\0';
     if (next.output == DiskOutput && next.folder[0] && !IsDirectory(next.folder)) {
-        error = L"Выберите существующую папку или оставьте поле пустым для «Мои документы\\SnapXP».";
+        error = Tr(L"Выберите существующую папку или оставьте поле пустым для «Мои документы\\SnapXP».");
     }
-    else if (next.output == DiskOutput && !next.frames) error = L"Отметьте хотя бы один вариант PNG.";
+    else if (next.output == DiskOutput && !next.frames) error = Tr(L"Отметьте хотя бы один вариант PNG.");
     else if (!!next.width != !!next.height || next.width > 8192 || next.height > 8192 ||
              next.canvasWidth > 8192 || next.canvasHeight > 8192 ||
              (next.centered && (!next.canvasWidth || !next.canvasHeight))) {
-        error = L"Укажите обе стороны размером до 8192 пикселей. Для исходного размера окна введите 0 × 0.";
-    } else if (next.delay > 30) error = L"Задержка должна быть от 0 до 30 секунд.";
+        error = Tr(L"Укажите обе стороны размером до 8192 пикселей. Для исходного размера окна введите 0 × 0.");
+    } else if (next.delay > 30) error = Tr(L"Задержка должна быть от 0 до 30 секунд.");
     if (!error && next.hotkey != state.options.hotkey) {
         UnregisterHotKey(state.owner, state.hotkeyId);
         if (!RegisterCaptureKey(state.owner, state.hotkeyId, next.hotkey)) {
             RegisterCaptureKey(state.owner, state.hotkeyId, state.options.hotkey);
-            error = L"Сочетание занято или недоступно.";
+            error = Tr(L"Сочетание занято или недоступно.");
         }
     }
     const bool startup = OptionChecked(dialog, IDC_STARTUP);
@@ -125,10 +127,10 @@ bool Apply(HWND dialog, DialogState& state) {
             UnregisterHotKey(state.owner, state.hotkeyId);
             RegisterCaptureKey(state.owner, state.hotkeyId, state.options.hotkey);
         }
-        error = L"Не удалось изменить запуск SnapXP вместе с Windows.";
+        error = Tr(L"Не удалось изменить запуск SnapXP вместе с Windows.");
     }
     if (error) {
-        MessageBoxW(dialog, error, L"Настройки SnapXP", MB_OK | MB_ICONWARNING);
+        MessageBoxW(dialog, error, Tr(L"Настройки SnapXP"), MB_OK | MB_ICONWARNING);
         return false;
     }
     state.options = next;
@@ -140,11 +142,17 @@ INT_PTR CALLBACK OptionsProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lP
         auto* state = reinterpret_cast<DialogState*>(lParam);
         SetWindowLongPtrW(dialog, DWLP_USER, reinterpret_cast<LONG_PTR>(state));
         const auto& options = state->options;
-        for (const wchar_t* label : {L"Только предпросмотр", L"Сохранить PNG на диск", L"Копировать в буфер"}) {
+        SetWindowTextW(dialog, Tr(L"Настройки SnapXP"));
+        TranslateWindowLabels(dialog);
+        for (const wchar_t* label : {L"Русский", L"English"}) {
+            SendDlgItemMessageW(dialog, IDC_LANGUAGE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
+        }
+        SendDlgItemMessageW(dialog, IDC_LANGUAGE, CB_SETCURSEL, static_cast<WPARAM>(options.language), 0);
+        for (const wchar_t* label : {Tr(L"Только предпросмотр"), Tr(L"Сохранить PNG на диск"), Tr(L"Копировать в буфер")}) {
             SendDlgItemMessageW(dialog, IDC_OUTPUT, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
         }
         SendDlgItemMessageW(dialog, IDC_OUTPUT, CB_SETCURSEL, options.output, 0);
-        for (const wchar_t* label : {L"Текущая", L"Как у активного окна", L"Как у неактивного окна"}) {
+        for (const wchar_t* label : {Tr(L"Текущая"), Tr(L"Как у активного окна"), Tr(L"Как у неактивного окна")}) {
             SendDlgItemMessageW(dialog, IDC_TITLE_STATE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
         }
         SendDlgItemMessageW(dialog, IDC_TITLE_STATE, CB_SETCURSEL, options.titleState, 0);
@@ -221,11 +229,14 @@ Options LoadOptions() {
     }
     RegCloseKey(key);
     if (size == offsetof(Options, closeToTray)) options.closeToTray = TRUE;
-    if (read != ERROR_SUCCESS || (size != sizeof(options) && size != offsetof(Options, closeToTray)) ||
+    if (size <= offsetof(Options, language)) options.language = Language::Russian;
+    if (read != ERROR_SUCCESS || (size != sizeof(options) && size != offsetof(Options, closeToTray) &&
+        size != offsetof(Options, language)) ||
         type != REG_BINARY ||
         options.output > ClipboardOutput || options.titleState > 2 || options.width > 8192 || options.height > 8192 ||
         options.canvasWidth > 8192 || options.canvasHeight > 8192 || options.delay > 30) return {};
     options.folder[MAX_PATH - 1] = L'\0';
+    if (options.language != Language::English) options.language = Language::Russian;
     if (migrate && options.output == ManualOutput) {
         options.output = DiskOutput;
         options.folder[0] = L'\0';
