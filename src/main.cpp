@@ -451,8 +451,11 @@ void DrawPreview(App& app, HDC dc, RECT client) {
     const int imageWidth = std::max(1, int(app.image->GetWidth() * scale));
     const int imageHeight = std::max(1, int(app.image->GetHeight() * scale));
     graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-    graphics.DrawImage(app.image.get(), static_cast<int>(preview.left) + (width - imageWidth) / 2,
-                       static_cast<int>(preview.top) + (height - imageHeight) / 2, imageWidth, imageHeight);
+    const Gdiplus::Rect destination(static_cast<int>(preview.left) + (width - imageWidth) / 2,
+                                    static_cast<int>(preview.top) + (height - imageHeight) / 2,
+                                    imageWidth, imageHeight);
+    graphics.DrawImage(app.image.get(), destination, 0, 0, app.image->GetWidth(), app.image->GetHeight(),
+                       Gdiplus::UnitPixel);
 }
 
 LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -488,7 +491,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
                 if (app->image) StatusText(*app, CopyImage(hwnd, *app->image)
                                           ? L"Снимок скопирован." : L"Не удалось открыть буфер обмена.");
                 return 0;
-            case About: ShellAboutW(hwnd, L"SnapXP", L"Версия 0.2.0\nСнимки окон и экрана", app->icon); return 0;
+            case About: ShellAboutW(hwnd, L"SnapXP", L"Версия 0.2.1\nСнимки окон и экрана", app->icon); return 0;
             }
         }
         if (LOWORD(wParam) == Padding && HIWORD(wParam) == EN_CHANGE && app->source) RefreshImage(*app);

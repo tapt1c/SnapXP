@@ -90,37 +90,41 @@ Screenshot Capture(HWND target, const RECT& bounds, bool screenPixels, bool curs
     ReleaseDC(nullptr, screen);
     if (!drawn) return {};
 
+    // Record which pixels the window drew before GDI paints the cursor into the DIB.
+    std::vector<BYTE> paintedMask;
+    if (cursor && isolated) {
+        paintedMask.resize(count);
+        std::transform(surface.pixels, surface.pixels + count, paintedMask.begin(),
+                       [](DWORD pixel) { return pixel != untouched; });
+    }
+    if (cursor) {
+        DrawPointer(surface.dc, bounds);
+        GdiFlush();
+    }
+
+    // Give GDI+ its own bitmap storage and explicitly write all four channels.
+    Screenshot copy(new Bitmap(width, height, PixelFormat32bppARGB));
+    BitmapData pixels = {};
+    const Rect rectangle(0, 0, width, height);
+    if (copy->GetLastStatus() != Ok ||
+        copy->LockBits(&rectangle, ImageLockModeWrite, PixelFormat32bppARGB, &pixels) != Ok) return {};
     HRGN region = target ? CreateRectRgn(0, 0, 0, 0) : nullptr;
     const bool shaped = region && GetWindowRgn(target, region) != ERROR;
+    bool hasVisiblePixels = false;
     for (LONG y = 0; y < height; ++y) {
+        auto* row = reinterpret_cast<DWORD*>(static_cast<BYTE*>(pixels.Scan0) +
+                                              static_cast<ptrdiff_t>(y) * pixels.Stride);
         for (LONG x = 0; x < width; ++x) {
-            DWORD& pixel = surface.pixels[y * width + x];
-            const bool painted = !isolated || pixel != untouched;
-            pixel = painted && (!shaped || PtInRegion(region, x, y)) ? pixel | 0xff000000 : 0;
+            const size_t index = static_cast<size_t>(y) * width + x;
+            const DWORD rgb = surface.pixels[index];
+            const bool painted = !isolated || (cursor ? paintedMask[index] != 0 : rgb != untouched);
+            const bool visible = painted && (!shaped || PtInRegion(region, x, y));
+            row[x] = visible ? rgb | 0xff000000 : 0;
+            hasVisiblePixels |= visible;
         }
     }
     if (region) DeleteObject(region);
-
-    Bitmap view(width, height, width * 4, PixelFormat32bppARGB,
-                reinterpret_cast<BYTE*>(surface.pixels));
-    Screenshot copy(view.Clone(0, 0, width, height, PixelFormat32bppARGB));
-    if (!copy || copy->GetLastStatus() != Ok) return {};
-    if (cursor) {
-        // Draw into a separate surface so GDI cannot clear the screenshot alpha.
-        Surface overlay(nullptr, width, height);
-        if (overlay.pixels) {
-            std::fill_n(overlay.pixels, count, untouched);
-            DrawPointer(overlay.dc, bounds);
-            GdiFlush();
-            for (size_t i = 0; i < count; ++i) {
-                overlay.pixels[i] = overlay.pixels[i] == untouched ? 0 : overlay.pixels[i] | 0xff000000;
-            }
-            Bitmap pointer(width, height, width * 4, PixelFormat32bppARGB,
-                           reinterpret_cast<BYTE*>(overlay.pixels));
-            Graphics graphics(copy.get());
-            graphics.DrawImage(&pointer, 0, 0, width, height);
-        }
-    }
+    if (copy->UnlockBits(&pixels) != Ok || !hasVisiblePixels) return {};
     return copy;
 }
 
@@ -143,7 +147,8 @@ Screenshot Compose(Bitmap& source, const Appearance& appearance) {
                                    width + radius * 2, height + radius * 2);
         }
     }
-    if (graphics.DrawImage(&source, inset, inset, width, height) != Ok) return {};
+    if (graphics.DrawImage(&source, Rect(inset, inset, width, height),
+                           0, 0, width, height, UnitPixel) != Ok) return {};
     return output;
 }
 
