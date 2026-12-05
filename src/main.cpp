@@ -33,8 +33,18 @@ constexpr int CompactWidth = 514;
 constexpr int CompactHeight = 99;
 constexpr int ToolbarHeight = 46;
 constexpr int SidebarWidth = 286;
+constexpr int AdvancedHeight = 559;
+constexpr int AdvancedMinHeight = 549;
 constexpr int CaptureGroupTop = 57;
-constexpr int AppearanceGroupTop = 366;
+constexpr int GroupBottomPadding = 10;
+constexpr int GroupGap = 10;
+constexpr int DelayTop = 333;
+constexpr int DelayHeight = 22;
+constexpr int CaptureGroupBottom = DelayTop + DelayHeight + GroupBottomPadding;
+constexpr int AppearanceGroupTop = CaptureGroupBottom + GroupGap;
+constexpr int BackgroundTop = AppearanceGroupTop + 59;
+constexpr int BackgroundHeight = 26;
+constexpr int AppearanceGroupBottom = BackgroundTop + BackgroundHeight + GroupBottomPadding;
 constexpr int CaptureHotkey = 1;
 constexpr wchar_t MainClass[] = L"SnapXP.Main";
 constexpr wchar_t PickerClass[] = L"SnapXP.Picker";
@@ -697,19 +707,19 @@ void AddControls(App& app) {
               VisiblePixels, 20, 286, 250, 21);
     ControlAt(app, L"BUTTON", L"Включить указатель мыши", BS_AUTOCHECKBOX | WS_TABSTOP,
               Pointer, 20, 310, 250, 21);
-    ControlAt(app, L"STATIC", L"Задержка, с", 0, DelayLabel, 20, 336, 82, 17);
+    ControlAt(app, L"STATIC", L"Задержка, с", 0, DelayLabel, 20, DelayTop + 3, 82, 17);
     HWND delay = ControlAt(app, L"EDIT", L"0", WS_TABSTOP | WS_BORDER | ES_NUMBER,
-                           Delay, 108, 333, 46, 22);
+                           Delay, 108, DelayTop, 46, DelayHeight);
     SendMessageW(delay, EM_SETLIMITTEXT, 2, 0);
 
     ControlAt(app, L"BUTTON", L"Прозрачный фон", BS_AUTOCHECKBOX | WS_TABSTOP,
-              Transparent, 20, 395, 135, 23);
-    ControlAt(app, L"BUTTON", L"Тень", BS_AUTOCHECKBOX | WS_TABSTOP, Shadow, 160, 395, 104, 23);
-    ControlAt(app, L"STATIC", L"Отступ, пикс.", 0, PaddingLabel, 20, 429, 84, 20);
+              Transparent, 20, AppearanceGroupTop + 29, 135, 23);
+    ControlAt(app, L"BUTTON", L"Тень", BS_AUTOCHECKBOX | WS_TABSTOP, Shadow, 160, AppearanceGroupTop + 29, 104, 23);
+    ControlAt(app, L"STATIC", L"Отступ, пикс.", 0, PaddingLabel, 20, BackgroundTop + 4, 84, 20);
     HWND padding = ControlAt(app, L"EDIT", L"0", WS_TABSTOP | WS_BORDER | ES_NUMBER,
-                             Padding, 108, 426, 46, 22);
+                             Padding, 108, BackgroundTop + 1, 46, 22);
     SendMessageW(padding, EM_SETLIMITTEXT, 3, 0);
-    ControlAt(app, L"BUTTON", L"Цвет фона", WS_TABSTOP, Background, 160, 425, 110, 26);
+    ControlAt(app, L"BUTTON", L"Цвет фона", WS_TABSTOP, Background, 160, BackgroundTop, 110, BackgroundHeight);
 
     ControlAt(app, L"BUTTON", L"Сохранить PNG…", WS_TABSTOP, Save, 0, 0, 136, 28);
     ControlAt(app, L"BUTTON", L"Копировать", WS_TABSTOP, Copy, 0, 0, 112, 28);
@@ -830,7 +840,7 @@ void ApplyView(App& app) {
     SetDlgItemTextW(app.main, SwitchView, app.options.advanced ? L"Простой вид" : L"Расширенный вид");
     if (IsZoomed(app.main)) ShowWindow(app.main, SW_RESTORE);
     SetWindowPos(app.main, nullptr, 0, 0, app.options.advanced ? 760 : CompactWidth,
-                 app.options.advanced ? 550 : CompactHeight, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                 app.options.advanced ? AdvancedHeight : CompactHeight, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     RECT client;
     GetClientRect(app.main, &client);
     Layout(app, client);
@@ -1032,8 +1042,8 @@ void DrawBackdrop(App& app, HDC dc, const RECT& client) {
                                               Gdiplus::LinearGradientModeVertical);
         surface.FillRectangle(&gradient, area);
     }
-    DrawGroup(app, dc, CaptureGroupTop, 356);
-    DrawGroup(app, dc, AppearanceGroupTop, 461);
+    DrawGroup(app, dc, CaptureGroupTop, CaptureGroupBottom);
+    DrawGroup(app, dc, AppearanceGroupTop, AppearanceGroupBottom);
 
     const RECT footer = {SidebarWidth, client.bottom - 39, client.right, client.bottom};
     FillRect(dc, &footer, GetSysColorBrush(COLOR_BTNFACE));
@@ -1268,7 +1278,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
                 if (app->image) StatusText(*app, CopyImage(hwnd, *app->image)
                                           ? L"Снимок скопирован." : L"Не удалось открыть буфер обмена.");
                 return 0;
-            case About: ShellAboutW(hwnd, L"SnapXP", L"Версия 0.4.3\nСнимки окон и экрана", app->icon); return 0;
+            case About: ShellAboutW(hwnd, L"SnapXP", L"Версия 0.4.4\nСнимки окон и экрана", app->icon); return 0;
             }
         }
         if (LOWORD(wParam) == Padding && HIWORD(wParam) == EN_CHANGE && app->source) RefreshImage(*app);
@@ -1384,7 +1394,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
     }
     case WM_GETMINMAXINFO: {
         auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
-        info->ptMinTrackSize = app->options.advanced ? POINT{650, 540} : POINT{CompactWidth, CompactHeight};
+        info->ptMinTrackSize = app->options.advanced ? POINT{650, AdvancedMinHeight} : POINT{CompactWidth, CompactHeight};
         if (!app->options.advanced) info->ptMaxTrackSize.y = CompactHeight;
         return 0;
     }
@@ -1443,7 +1453,7 @@ int Run(HINSTANCE instance, int show, bool background) {
                  LoadCursorW(nullptr, IDC_CROSS), nullptr) &&
         Register(instance, OutlineClass, DefWindowProcW, blue, nullptr, nullptr)) {
         app.main = CreateWindowExW(WS_EX_CONTROLPARENT, MainClass, L"SnapXP", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-                                   CW_USEDEFAULT, CW_USEDEFAULT, 760, 550, nullptr, nullptr, instance, &app);
+                                   CW_USEDEFAULT, CW_USEDEFAULT, 760, AdvancedHeight, nullptr, nullptr, instance, &app);
         if (app.main) {
             SetWindowTextW(app.main, L"SnapXP");
             if (HMENU system = GetSystemMenu(app.main, FALSE)) {
