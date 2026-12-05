@@ -1131,8 +1131,39 @@ void DrawPreview(App& app, HDC dc, const RECT& client) {
                        Gdiplus::UnitPixel);
 }
 
+class VisibleDcClip {
+public:
+    explicit VisibleDcClip(HDC dc) : dc(dc) {
+        if (GetObjectType(dc) != OBJ_DC || GetDeviceCaps(dc, TECHNOLOGY) != DT_RASDISPLAY) return;
+        const HRGN visible = CreateRectRgn(0, 0, 0, 0);
+        if (!visible) return;
+
+        POINT origin;
+        if (GetRandomRgn(dc, visible, SYSRGN) == 1 && GetDCOrgEx(dc, &origin)) {
+            // On Windows NT/XP the system region uses screen coordinates.
+            OffsetRgn(visible, -origin.x, -origin.y);
+            saved = SaveDC(dc);
+            if (saved) ExtSelectClipRgn(dc, visible, RGN_AND);
+        }
+        DeleteObject(visible);
+    }
+
+    ~VisibleDcClip() {
+        if (saved) RestoreDC(dc, saved);
+    }
+
+private:
+    HDC dc;
+    int saved = 0;
+};
+
+void PaintBackgroundRegion(App& app, HDC dc, const RECT& client, const RECT& clip) {
+    if (!CopyBackdrop(app, dc, client, clip)) FillRect(dc, &clip, GetSysColorBrush(COLOR_WINDOW));
+}
+
 void PaintExpandedView(App& app, HDC target, const RECT& client, const RECT& clip) {
     if (IsRectEmpty(&clip)) return;
+    const VisibleDcClip visible(target);
     const HDC memory = CreateCompatibleDC(target);
     const HBITMAP image = CreateCompatibleBitmap(target, client.right, client.bottom);
     const HGDIOBJ original = memory && image ? SelectObject(memory, image) : nullptr;
@@ -1144,8 +1175,7 @@ void PaintExpandedView(App& app, HDC target, const RECT& client, const RECT& cli
                memory, clip.left, clip.top, SRCCOPY);
         SelectObject(memory, original);
     } else {
-        if (!CopyBackdrop(app, target, client, clip)) FillRect(target, &clip, GetSysColorBrush(COLOR_WINDOW));
-        DrawPreview(app, target, client);
+        PaintBackgroundRegion(app, target, client, clip);
     }
     if (image) DeleteObject(image);
     if (memory) DeleteDC(memory);
@@ -1157,6 +1187,7 @@ void PaintCommand(App& app, const DRAWITEMSTRUCT& item) {
     const HDC buffer = CreateCompatibleDC(item.hDC);
     const HBITMAP image = CreateCompatibleBitmap(item.hDC, width, height);
     const HGDIOBJ original = buffer && image ? SelectObject(buffer, image) : nullptr;
+    const VisibleDcClip visible(item.hDC);
     const HDC dc = original ? buffer : item.hDC;
     const RECT button = original ? RECT{0, 0, width, height} : bounds;
     FillRect(dc, &button, GetSysColorBrush(COLOR_BTNFACE));
@@ -1378,22 +1409,21 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         }
         break;
     case WM_PRINTCLIENT:
+    case WM_ERASEBKGND:
         if (app->options.advanced) {
             const HDC dc = reinterpret_cast<HDC>(wParam);
+            const VisibleDcClip visible(dc);
             RECT client, clip;
             GetClientRect(hwnd, &client);
             if (GetClipBox(dc, &clip) > NULLREGION && IntersectRect(&clip, &clip, &client)) {
-                if (lParam & PRF_CHILDREN) PaintExpandedView(*app, dc, client, clip);
-                // Themed children ask for the parent's backdrop in their own, translated DC.
-                else if (!CopyBackdrop(*app, dc, client, clip)) {
-                    FillRect(dc, &clip, GetSysColorBrush(COLOR_WINDOW));
+                if (message == WM_PRINTCLIENT && (lParam & PRF_CHILDREN)) {
+                    PaintExpandedView(*app, dc, client, clip);
+                } else {
+                    PaintBackgroundRegion(*app, dc, client, clip);
                 }
             }
-            return 0;
+            return TRUE;
         }
-        break;
-    case WM_ERASEBKGND:
-        if (app->options.advanced) return TRUE;
         break;
     case WM_PAINT: {
         PAINTSTRUCT paint;

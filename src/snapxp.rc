@@ -57,3 +57,30 @@ BEGIN
     DEFPUSHBUTTON "OK", IDOK, 181, 135, 55, 14, WS_GROUP
     PUSHBUTTON "Отмена", IDCANCEL, 244, 135, 55, 14
 END
+
+1 VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE 0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "SnapXP screen capture"
+            VALUE "FileVersion", "1.0.0.0"
+            VALUE "InternalName", "SnapXP"
+            VALUE "OriginalFilename", "SnapXP.exe"
+            VALUE "ProductName", "SnapXP"
+            VALUE "ProductVersion", "1.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
