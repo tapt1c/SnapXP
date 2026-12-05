@@ -19,6 +19,7 @@ struct Options {
     BOOL noSystemShadow = FALSE;
     BOOL centered = FALSE;
     BOOL advanced = FALSE;
+    BOOL closeToTray = TRUE;
 };
 
 bool EditOptions(HWND owner, HINSTANCE instance, Options& options, int hotkeyId);

@@ -2,12 +2,45 @@
 #include "resource.h"
 
 #include <algorithm>
+#include <cstddef>
+#include <cwchar>
 #include <shlobj.h>
 
 namespace {
 constexpr wchar_t RegistryPath[] = L"Software\\SnapXP";
 constexpr wchar_t SettingsValue[] = L"Settings031";
 constexpr wchar_t PreviousSettingsValue[] = L"Settings030";
+
+constexpr wchar_t RunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+constexpr wchar_t RunValue[] = L"SnapXP";
+
+bool StartupEnabled() {
+    HKEY key;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, RunKey, 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) return false;
+    const bool present = RegQueryValueExW(key, RunValue, nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
+    RegCloseKey(key);
+    return present;
+}
+
+bool SetStartup(bool enabled) {
+    wchar_t command[MAX_PATH + 20];
+    if (enabled) {
+        wchar_t executable[MAX_PATH];
+        const DWORD length = GetModuleFileNameW(nullptr, executable, ARRAYSIZE(executable));
+        if (!length || length >= ARRAYSIZE(executable) ||
+            swprintf(command, ARRAYSIZE(command), L"\"%ls\" --background", executable) < 0 ||
+            lstrlenW(command) >= 260) return false;
+    }
+    HKEY key;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, RunKey, 0, nullptr, 0, KEY_SET_VALUE,
+                        nullptr, &key, nullptr) != ERROR_SUCCESS) return false;
+    const LONG result = enabled ?
+        RegSetValueExW(key, RunValue, 0, REG_SZ, reinterpret_cast<const BYTE*>(command),
+                       (lstrlenW(command) + 1) * sizeof(wchar_t)) :
+        RegDeleteValueW(key, RunValue);
+    RegCloseKey(key);
+    return result == ERROR_SUCCESS || (!enabled && result == ERROR_FILE_NOT_FOUND);
+}
 
 struct DialogState {
     Options options;
@@ -57,6 +90,7 @@ bool Apply(HWND dialog, DialogState& state) {
     next.canvasHeight = GetDlgItemInt(dialog, IDC_CANVAS_HEIGHT, nullptr, FALSE);
     next.delay = GetDlgItemInt(dialog, IDC_DELAY, nullptr, FALSE);
     next.pointer = OptionChecked(dialog, IDC_POINTER);
+    next.closeToTray = OptionChecked(dialog, IDC_CLOSE_TO_TRAY);
     next.standardSmoothing = OptionChecked(dialog, IDC_CLEARTYPE);
     next.noSystemShadow = OptionChecked(dialog, IDC_NATIVE_SHADOW);
     next.centered = OptionChecked(dialog, IDC_CENTER);
@@ -84,6 +118,14 @@ bool Apply(HWND dialog, DialogState& state) {
             RegisterCaptureKey(state.owner, state.hotkeyId, state.options.hotkey);
             error = L"Сочетание занято или недоступно.";
         }
+    }
+    const bool startup = OptionChecked(dialog, IDC_STARTUP);
+    if (!error && (startup || StartupEnabled()) && !SetStartup(startup)) {
+        if (next.hotkey != state.options.hotkey) {
+            UnregisterHotKey(state.owner, state.hotkeyId);
+            RegisterCaptureKey(state.owner, state.hotkeyId, state.options.hotkey);
+        }
+        error = L"Не удалось изменить запуск SnapXP вместе с Windows.";
     }
     if (error) {
         MessageBoxW(dialog, error, L"Настройки SnapXP", MB_OK | MB_ICONWARNING);
@@ -118,6 +160,8 @@ INT_PTR CALLBACK OptionsProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lP
             SetDlgItemInt(dialog, fields[i], values[i], FALSE);
         }
         SetOptionCheck(dialog, IDC_POINTER, options.pointer);
+        SetOptionCheck(dialog, IDC_CLOSE_TO_TRAY, options.closeToTray);
+        SetOptionCheck(dialog, IDC_STARTUP, StartupEnabled());
         SetOptionCheck(dialog, IDC_CLEARTYPE, options.standardSmoothing);
         SetOptionCheck(dialog, IDC_NATIVE_SHADOW, options.noSystemShadow);
         CheckRadioButton(dialog, IDC_CROP, IDC_CENTER, options.centered ? IDC_CENTER : IDC_CROP);
@@ -176,7 +220,9 @@ Options LoadOptions() {
                                 reinterpret_cast<BYTE*>(&options), &size);
     }
     RegCloseKey(key);
-    if (read != ERROR_SUCCESS || size != sizeof(options) || type != REG_BINARY ||
+    if (size == offsetof(Options, closeToTray)) options.closeToTray = TRUE;
+    if (read != ERROR_SUCCESS || (size != sizeof(options) && size != offsetof(Options, closeToTray)) ||
+        type != REG_BINARY ||
         options.output > ClipboardOutput || options.titleState > 2 || options.width > 8192 || options.height > 8192 ||
         options.canvasWidth > 8192 || options.canvasHeight > 8192 || options.delay > 30) return {};
     options.folder[MAX_PATH - 1] = L'\0';

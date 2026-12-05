@@ -17,12 +17,17 @@ namespace {
 enum Control {
     Pick = 100, Mode, Delay, Padding, Pointer, VisiblePixels, Transparent, Shadow,
     Background, Save, Copy, About, Status, Targets, Reload, Instructions,
-    SwitchView, Settings, QuickDelay, PaddingLabel, DelayLabel, OpenFolder, More
+    SwitchView, Settings, QuickDelay, PaddingLabel, DelayLabel, OpenFolder, More, ExitProgram, RestoreProgram
 };
+constexpr int CommandButtons[] = {Save, Copy, About, Settings, Pick, OpenFolder, SwitchView, Reload, Background};
+
 enum CaptureMode { Window, Element, Area, Desktop, Taskbar };
 constexpr UINT_PTR CaptureTimer = 1;
 constexpr UINT_PTR TrayTimer = 2;
+constexpr UINT_PTR TrayRetryTimer = 3;
 constexpr UINT TrayMessage = WM_APP + 1;
+constexpr UINT ShowMainMessage = WM_APP + 2;
+constexpr UINT ExitSystemMenu = 0x1000;
 constexpr UINT TrayIconId = 1;
 constexpr int CompactWidth = 514;
 constexpr int CompactHeight = 99;
@@ -43,6 +48,7 @@ struct App {
     HFONT headingFont = nullptr;
     HTHEME explorerTheme = nullptr;
     HTHEME toolbarTheme = nullptr;
+    HTHEME buttonTheme = nullptr;
     bool highContrast = false;
     bool themed = false;
     COLORREF sidebarStart = 0;
@@ -70,6 +76,9 @@ struct App {
     CaptureMode mode = Window;
     COLORREF background = RGB(255, 255, 255);
     bool trayVisible = false;
+    bool notificationActive = false;
+    bool restoreAfterCapture = false;
+    UINT taskbarCreated = 0;
     wchar_t notificationFolder[MAX_PATH] = {};
     Options options;
     WINDOWPLACEMENT originalPlacement = {};
@@ -104,26 +113,40 @@ NOTIFYICONDATAW TrayData(const App& app) {
     return data;
 }
 
-void HideTray(App& app) {
+void ClearNotification(App& app) {
     KillTimer(app.main, TrayTimer);
+    app.notificationActive = false;
+}
+
+void HideTray(App& app) {
+    ClearNotification(app);
+    KillTimer(app.main, TrayRetryTimer);
     if (!app.trayVisible) return;
     auto data = TrayData(app);
     Shell_NotifyIconW(NIM_DELETE, &data);
     app.trayVisible = false;
 }
 
-void NotifySaved(App& app, const wchar_t* directory, bool complete) {
-    HideTray(app);
-    lstrcpynW(app.notificationFolder, directory, MAX_PATH);
-
+bool ShowTray(App& app) {
+    if (app.trayVisible) return true;
     auto data = TrayData(app);
     data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     data.uCallbackMessage = TrayMessage;
     data.hIcon = app.smallIcon ? app.smallIcon : app.icon;
     lstrcpynW(data.szTip, L"SnapXP", ARRAYSIZE(data.szTip));
-    if (!Shell_NotifyIconW(NIM_ADD, &data)) return;
+    app.trayVisible = Shell_NotifyIconW(NIM_ADD, &data) != FALSE;
+    return app.trayVisible;
+}
 
-    app.trayVisible = true;
+void EnsureTray(App& app) {
+    if (ShowTray(app)) KillTimer(app.main, TrayRetryTimer);
+    else SetTimer(app.main, TrayRetryTimer, 2000, nullptr);
+}
+
+void NotifySaved(App& app, const wchar_t* directory, bool complete) {
+    if (!ShowTray(app)) return;
+    lstrcpynW(app.notificationFolder, directory, MAX_PATH);
+    auto data = TrayData(app);
     data.uFlags = NIF_INFO;
     data.dwInfoFlags = NIIF_INFO;
     data.uTimeout = 10000;
@@ -131,19 +154,24 @@ void NotifySaved(App& app, const wchar_t* directory, bool complete) {
     lstrcpynW(data.szInfo, complete ? L"Снимок сохранён. Нажмите, чтобы открыть папку."
                                     : L"Часть снимков сохранена. Нажмите, чтобы открыть папку.",
               ARRAYSIZE(data.szInfo));
-    if (!Shell_NotifyIconW(NIM_MODIFY, &data)) {
-        HideTray(app);
-        return;
+    if (Shell_NotifyIconW(NIM_MODIFY, &data)) {
+        app.notificationActive = true;
+        SetTimer(app.main, TrayTimer, 15000, nullptr);
     }
-    SetTimer(app.main, TrayTimer, 15000, nullptr);
+}
+
+void ShowMain(App& app) {
+    if (app.pending) return;
+    ShowWindow(app.main, SW_RESTORE);
+    SetForegroundWindow(app.main);
 }
 
 void SetBusy(App& app, bool busy) {
     app.pending = busy;
     if (busy) ShowWindow(app.main, SW_HIDE);
     else {
-        ShowWindow(app.main, SW_SHOW);
-        SetForegroundWindow(app.main);
+        EnsureTray(app);
+        if (app.restoreAfterCapture) ShowMain(app);
     }
 }
 
@@ -479,6 +507,7 @@ void EndSelection(App& app, bool accepted) {
         SetBusy(app, false);
         return;
     }
+    HideTray(app);
     ResizeTarget(app);
     const UINT delay = Number(app, Delay, 30) * 1000;
     // Allow the desktop to repaint after removing the picker.
@@ -487,7 +516,7 @@ void EndSelection(App& app, bool accepted) {
 
 void BeginSelection(App& app, HWND activeWindow = nullptr) {
     if (app.pending || !IsWindowEnabled(app.main)) return;
-    HideTray(app);
+    app.restoreAfterCapture = IsWindowVisible(app.main) && !IsIconic(app.main);
     const LRESULT selection = SendDlgItemMessageW(app.main, Mode, CB_GETCURSEL, 0, 0);
     app.mode = activeWindow || selection == CB_ERR ? Window : static_cast<CaptureMode>(selection);
     app.target = nullptr;
@@ -631,6 +660,15 @@ HIMAGELIST AddMenuArrow(HWND button) {
     return images;
 }
 
+LRESULT CALLBACK CommandButtonProc(HWND button, UINT message, WPARAM wParam, LPARAM lParam,
+                                   UINT_PTR subclass, DWORD_PTR) {
+    if (message == WM_ERASEBKGND && (GetWindowLongW(button, GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW) {
+        return TRUE;
+    }
+    if (message == WM_NCDESTROY) RemoveWindowSubclass(button, CommandButtonProc, subclass);
+    return DefSubclassProc(button, message, wParam, lParam);
+}
+
 HWND ControlAt(App& app, const wchar_t* type, const wchar_t* text, DWORD style,
                int id, int x, int y, int width, int height) {
     HWND control = CreateWindowExW(0, type, text, WS_CHILD | WS_VISIBLE | style, x, y, width, height,
@@ -656,9 +694,9 @@ void AddControls(App& app) {
               VisiblePixels, 20, 286, 250, 21);
     ControlAt(app, L"BUTTON", L"Включить указатель мыши", BS_AUTOCHECKBOX | WS_TABSTOP,
               Pointer, 20, 310, 250, 21);
-    ControlAt(app, L"STATIC", L"Задержка, с", 0, DelayLabel, 20, 334, 82, 20);
+    ControlAt(app, L"STATIC", L"Задержка, с", 0, DelayLabel, 20, 336, 82, 17);
     HWND delay = ControlAt(app, L"EDIT", L"0", WS_TABSTOP | WS_BORDER | ES_NUMBER,
-                           Delay, 108, 330, 46, 22);
+                           Delay, 108, 333, 46, 22);
     SendMessageW(delay, EM_SETLIMITTEXT, 2, 0);
 
     ControlAt(app, L"BUTTON", L"Прозрачный фон", BS_AUTOCHECKBOX | WS_TABSTOP,
@@ -685,9 +723,9 @@ void AddControls(App& app) {
     for (const wchar_t* delay : {L"Без задержки", L"1 секунда", L"2 секунды", L"3 секунды", L"5 секунд", L"Своя задержка"}) {
         SendMessageW(quick, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(delay));
     }
-    const int buttons[] = {Save, Copy, About, Settings, Pick, OpenFolder};
     const HICON icons[] = {app.folderIcon, app.copyIcon, app.helpIcon, app.settingsIcon, app.captureIcon, app.folderIcon};
-    for (int i = 0; i < 6; ++i) {
+    for (int id : CommandButtons) SetWindowSubclass(GetDlgItem(app.main, id), CommandButtonProc, 1, 0);
+    for (size_t i = 0; i < ARRAYSIZE(icons); ++i) {
         if (!icons[i]) continue;
         HIMAGELIST images = ImageList_Create(GetSystemMetrics(SM_CXSMICON),
                                              GetSystemMetrics(SM_CYSMICON),
@@ -696,7 +734,7 @@ void AddControls(App& app) {
         app.buttonImages[i] = images;
         if (ImageList_AddIcon(images, icons[i]) >= 0) {
             BUTTON_IMAGELIST layout = {images, {6, 0, 3, 0}, BUTTON_IMAGELIST_ALIGN_LEFT};
-            SendDlgItemMessageW(app.main, buttons[i], BCM_SETIMAGELIST, 0,
+            SendDlgItemMessageW(app.main, CommandButtons[i], BCM_SETIMAGELIST, 0,
                                 reinterpret_cast<LPARAM>(&layout));
         }
     }
@@ -776,6 +814,11 @@ void Layout(App& app, const RECT& client) {
 }
 
 void ApplyView(App& app) {
+    for (int id : CommandButtons) {
+        HWND button = GetDlgItem(app.main, id);
+        SendMessageW(button, BM_SETSTYLE, app.options.advanced ? BS_OWNERDRAW :
+                     id == Pick ? BS_DEFPUSHBUTTON : BS_PUSHBUTTON, TRUE);
+    }
     for (int id : {QuickDelay, More}) ShowWindow(GetDlgItem(app.main, id), app.options.advanced ? SW_HIDE : SW_SHOW);
     for (int id : {Targets, Reload, Instructions, VisiblePixels, Pointer, DelayLabel, Delay,
                    Transparent, Shadow, PaddingLabel, Padding, Background, Save, Copy, About, Settings, SwitchView}) {
@@ -803,11 +846,30 @@ void ShowMoreMenu(App& app) {
     AppendMenuW(menu, exportFlags, Copy, L"Копировать");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, About, L"О программе");
+    AppendMenuW(menu, MF_STRING, ExitProgram, L"Выйти из SnapXP");
     RECT anchor;
     GetWindowRect(GetDlgItem(app.main, More), &anchor);
     const UINT command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTALIGN, anchor.right,
                                        anchor.bottom, 0, app.main, nullptr);
     DestroyMenu(menu);
+    if (command) PostMessageW(app.main, WM_COMMAND, MAKEWPARAM(command, 0), 0);
+}
+
+void ShowTrayMenu(App& app) {
+    const HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    AppendMenuW(menu, MF_STRING, RestoreProgram, L"Открыть SnapXP");
+    AppendMenuW(menu, MF_STRING, OpenFolder, L"Папка снимков");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, ExitProgram, L"Выйти из SnapXP");
+    SetMenuDefaultItem(menu, RestoreProgram, FALSE);
+    POINT cursor;
+    GetCursorPos(&cursor);
+    SetForegroundWindow(app.main);
+    const UINT command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                                       cursor.x, cursor.y, 0, app.main, nullptr);
+    DestroyMenu(menu);
+    PostMessageW(app.main, WM_NULL, 0, 0);
     if (command) PostMessageW(app.main, WM_COMMAND, MAKEWPARAM(command, 0), 0);
 }
 
@@ -868,6 +930,8 @@ void ResetViewTheme(App& app) {
     DiscardBackdrop(app);
     if (app.explorerTheme) CloseThemeData(app.explorerTheme);
     if (app.toolbarTheme) CloseThemeData(app.toolbarTheme);
+    if (app.buttonTheme) CloseThemeData(app.buttonTheme);
+    app.buttonTheme = nullptr;
     app.explorerTheme = nullptr;
     app.toolbarTheme = nullptr;
     HIGHCONTRASTW contrast = {};
@@ -882,6 +946,7 @@ void ResetViewTheme(App& app) {
     if (app.themed) {
         app.explorerTheme = OpenThemeData(app.main, L"ExplorerBar");
         app.toolbarTheme = OpenThemeData(app.main, L"Rebar");
+        app.buttonTheme = OpenThemeData(app.main, L"Button");
         if (HTHEME frame = OpenThemeData(app.main, L"Window")) {
             COLORREF shade;
             if (SUCCEEDED(GetThemeColor(frame, WP_CAPTION, CS_ACTIVE, TMT_GRADIENTCOLOR1, &shade))) {
@@ -1047,6 +1112,76 @@ void PaintExpandedView(App& app, HDC target, const RECT& client, const RECT& cli
     if (memory) DeleteDC(memory);
 }
 
+void PaintCommand(App& app, const DRAWITEMSTRUCT& item) {
+    const RECT bounds = item.rcItem;
+    const int width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
+    const HDC buffer = CreateCompatibleDC(item.hDC);
+    const HBITMAP image = CreateCompatibleBitmap(item.hDC, width, height);
+    const HGDIOBJ original = buffer && image ? SelectObject(buffer, image) : nullptr;
+    const HDC dc = original ? buffer : item.hDC;
+    const RECT button = original ? RECT{0, 0, width, height} : bounds;
+    FillRect(dc, &button, GetSysColorBrush(COLOR_BTNFACE));
+    if (original) {
+        RECT client;
+        GetClientRect(app.main, &client);
+        POINT origin = {0, 0};
+        MapWindowPoints(item.hwndItem, app.main, &origin, 1);
+        const RECT region = {origin.x, origin.y, origin.x + width, origin.y + height};
+        SetViewportOrgEx(dc, -origin.x, -origin.y, nullptr);
+        CopyBackdrop(app, dc, client, region);
+        SetViewportOrgEx(dc, 0, 0, nullptr);
+    }
+
+    const bool disabled = item.itemState & ODS_DISABLED;
+    const bool pressed = item.itemState & ODS_SELECTED;
+    const bool focused = item.itemState & ODS_FOCUS;
+    const int state = disabled ? PBS_DISABLED : pressed ? PBS_PRESSED : (item.itemState & ODS_HOTLIGHT) ?
+                      PBS_HOT : focused ? PBS_DEFAULTED : PBS_NORMAL;
+    RECT textRect = button;
+    const bool themedButton = app.buttonTheme &&
+        SUCCEEDED(DrawThemeBackground(app.buttonTheme, dc, BP_PUSHBUTTON, state, &button, nullptr));
+    if (!themedButton) {
+        RECT border = button;
+        DrawFrameControl(dc, &border, DFC_BUTTON, DFCS_BUTTONPUSH | (disabled ? DFCS_INACTIVE : 0) |
+                        (pressed ? DFCS_PUSHED : 0));
+        if (pressed) OffsetRect(&textRect, 1, 1);
+    }
+    InflateRect(&textRect, -5, -2);
+    for (size_t i = 0; i < ARRAYSIZE(app.buttonImages); ++i) {
+        if (CommandButtons[i] != static_cast<int>(item.CtlID) || !app.buttonImages[i]) continue;
+        int iconWidth, iconHeight;
+        if (ImageList_GetIconSize(app.buttonImages[i], &iconWidth, &iconHeight)) {
+            ImageList_Draw(app.buttonImages[i], 0, dc, textRect.left,
+                           button.top + (height - iconHeight) / 2,
+                           disabled ? ILD_BLEND50 : ILD_TRANSPARENT);
+            textRect.left += iconWidth + 3;
+        }
+        break;
+    }
+    wchar_t text[64];
+    GetWindowTextW(item.hwndItem, text, ARRAYSIZE(text));
+    const HGDIOBJ oldFont = SelectObject(dc, app.font);
+    SetBkMode(dc, TRANSPARENT);
+    const DWORD format = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
+    if (!themedButton || FAILED(DrawThemeText(app.buttonTheme, dc, BP_PUSHBUTTON, state,
+                                              text, -1, format, 0, &textRect))) {
+        SetTextColor(dc, GetSysColor(disabled ? COLOR_GRAYTEXT : COLOR_BTNTEXT));
+        DrawTextW(dc, text, -1, &textRect, format);
+    }
+    if (focused && !(item.itemState & ODS_NOFOCUSRECT)) {
+        RECT focus = button;
+        InflateRect(&focus, -4, -4);
+        DrawFocusRect(dc, &focus);
+    }
+    SelectObject(dc, oldFont);
+    if (original) {
+        BitBlt(item.hDC, bounds.left, bounds.top, width, height, buffer, 0, 0, SRCCOPY);
+        SelectObject(buffer, original);
+    }
+    if (image) DeleteObject(image);
+    if (buffer) DeleteDC(buffer);
+}
+
 LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
     App* app = reinterpret_cast<App*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (message == WM_NCCREATE) {
@@ -1057,6 +1192,12 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         return DefWindowProcW(hwnd, message, wParam, lParam);
     }
     if (!app) return DefWindowProcW(hwnd, message, wParam, lParam);
+    if (app->taskbarCreated && message == app->taskbarCreated) {
+        app->trayVisible = false;
+        ClearNotification(*app);
+        if (!app->pending) EnsureTray(*app);
+        return 0;
+    }
     switch (message) {
     case WM_COMMAND:
         if (LOWORD(wParam) == Delay && HIWORD(wParam) == EN_CHANGE) {
@@ -1085,6 +1226,8 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         if (HIWORD(wParam) == BN_CLICKED) {
             switch (LOWORD(wParam)) {
             case Pick: BeginSelection(*app); return 0;
+            case RestoreProgram: ShowMain(*app); return 0;
+            case ExitProgram: DestroyWindow(hwnd); return 0;
             case More: ShowMoreMenu(*app); return 0;
             case OpenFolder: {
                 wchar_t directory[MAX_PATH];
@@ -1108,7 +1251,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
                 if (app->image) StatusText(*app, CopyImage(hwnd, *app->image)
                                           ? L"Снимок скопирован." : L"Не удалось открыть буфер обмена.");
                 return 0;
-            case About: ShellAboutW(hwnd, L"SnapXP", L"Версия 0.4.1\nСнимки окон и экрана", app->icon); return 0;
+            case About: ShellAboutW(hwnd, L"SnapXP", L"Версия 0.4.2\nСнимки окон и экрана", app->icon); return 0;
             }
         }
         if (LOWORD(wParam) == Padding && HIWORD(wParam) == EN_CHANGE && app->source) RefreshImage(*app);
@@ -1120,19 +1263,42 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
             else if (!app->pending) BeginSelection(*app);
         }
         return 0;
+    case ShowMainMessage:
+        ShowMain(*app);
+        return 0;
+    case WM_CLOSE:
+        if (!app->options.closeToTray) DestroyWindow(hwnd);
+        else {
+            EnsureTray(*app);
+            ShowWindow(hwnd, SW_HIDE);
+        }
+        return 0;
+    case WM_SYSCOMMAND:
+        if ((wParam & 0xfff0) == ExitSystemMenu) {
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        break;
+    case WM_ENDSESSION:
+        if (wParam) DestroyWindow(hwnd);
+        return 0;
     case TrayMessage:
-        if (wParam == TrayIconId && app->trayVisible) {
-            if (lParam == NIN_BALLOONUSERCLICK || lParam == WM_LBUTTONUP) {
-                HideTray(*app);
-                OpenDirectory(*app, app->notificationFolder);
-            } else if (lParam == NIN_BALLOONHIDE || lParam == NIN_BALLOONTIMEOUT) {
-                HideTray(*app);
-            }
+        if (wParam != TrayIconId || !app->trayVisible) return 0;
+        if (lParam == NIN_BALLOONUSERCLICK && app->notificationActive) {
+            ClearNotification(*app);
+            OpenDirectory(*app, app->notificationFolder);
+        } else if (lParam == NIN_BALLOONHIDE || lParam == NIN_BALLOONTIMEOUT) {
+            ClearNotification(*app);
+        } else if (lParam == WM_LBUTTONUP) {
+            ShowMain(*app);
+        } else if (lParam == WM_RBUTTONUP) {
+            ShowTrayMenu(*app);
         }
         return 0;
     case WM_TIMER:
         if (wParam == CaptureTimer) FinishCapture(*app);
-        if (wParam == TrayTimer) HideTray(*app);
+        if (wParam == TrayTimer) ClearNotification(*app);
+        if (wParam == TrayRetryTimer) EnsureTray(*app);
         return 0;
     case WM_ACTIVATE:
         if (LOWORD(wParam) != WA_INACTIVE && !app->pending && GetDlgItem(hwnd, Targets)) {
@@ -1150,6 +1316,14 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
     case WM_SETTINGCHANGE:
         ResetViewTheme(*app);
         return DefWindowProcW(hwnd, message, wParam, lParam);
+    case WM_DRAWITEM: {
+        const auto* item = reinterpret_cast<const DRAWITEMSTRUCT*>(lParam);
+        if (app->options.advanced && item && item->CtlType == ODT_BUTTON) {
+            PaintCommand(*app, *item);
+            return TRUE;
+        }
+        break;
+    }
     case WM_CTLCOLORBTN:
     case WM_CTLCOLORSTATIC:
         if (app->options.advanced) {
@@ -1203,6 +1377,8 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         app->groupBrush = nullptr;
         if (app->explorerTheme) CloseThemeData(app->explorerTheme);
         if (app->toolbarTheme) CloseThemeData(app->toolbarTheme);
+        if (app->buttonTheme) CloseThemeData(app->buttonTheme);
+        app->buttonTheme = nullptr;
         app->explorerTheme = nullptr;
         app->toolbarTheme = nullptr;
         HideTray(*app);
@@ -1228,10 +1404,11 @@ bool Register(HINSTANCE instance, const wchar_t* name, WNDPROC proc, HBRUSH brus
     return RegisterClassExW(&cls) != 0;
 }
 
-int Run(HINSTANCE instance, int show) {
+int Run(HINSTANCE instance, int show, bool background) {
     App app = {};
     app.instance = instance;
     app.options = LoadOptions();
+    app.taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     app.icon = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(IDI_SNAPXP), IMAGE_ICON,
                                             GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0));
     app.smallIcon = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(IDI_SNAPXP), IMAGE_ICON,
@@ -1252,6 +1429,10 @@ int Run(HINSTANCE instance, int show) {
                                    CW_USEDEFAULT, CW_USEDEFAULT, 760, 550, nullptr, nullptr, instance, &app);
         if (app.main) {
             SetWindowTextW(app.main, L"SnapXP");
+            if (HMENU system = GetSystemMenu(app.main, FALSE)) {
+                InsertMenuW(system, SC_CLOSE, MF_BYCOMMAND | MF_SEPARATOR, 0, nullptr);
+                InsertMenuW(system, SC_CLOSE, MF_BYCOMMAND | MF_STRING, ExitSystemMenu, L"Выйти из SnapXP");
+            }
             SendMessageW(app.main, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(app.icon));
             SendMessageW(app.main, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(app.smallIcon));
             app.picker = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW, PickerClass, L"SnapXP Capture",
@@ -1272,7 +1453,8 @@ int Run(HINSTANCE instance, int show) {
             if (!RegisterCaptureKey(app.main, CaptureHotkey, app.options.hotkey)) {
                 StatusText(app, L"Горячая клавиша занята. Используйте кнопку захвата.");
             }
-            ShowWindow(app.main, show);
+            EnsureTray(app);
+            if (!background) ShowWindow(app.main, show == SW_HIDE ? SW_SHOWNORMAL : show);
             MSG message;
             BOOL received;
             while ((received = GetMessageW(&message, nullptr, 0, 0)) > 0) {
@@ -1303,7 +1485,22 @@ int Run(HINSTANCE instance, int show) {
 }
 }
 
-int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
+    const bool background = !lstrcmpiW(command, L"--background");
+    const HANDLE singleInstance = CreateMutexW(nullptr, FALSE, L"Local\\SnapXP");
+    if (singleInstance && GetLastError() == ERROR_ALREADY_EXISTS) {
+        if (!background) {
+            for (int attempt = 0; attempt < 20; ++attempt) {
+                if (HWND previous = FindWindowW(MainClass, nullptr)) {
+                    PostMessageW(previous, ShowMainMessage, 0, 0);
+                    break;
+                }
+                Sleep(25);
+            }
+        }
+        CloseHandle(singleInstance);
+        return 0;
+    }
     const INITCOMMONCONTROLSEX controls = {sizeof(controls), ICC_WIN95_CLASSES | ICC_HOTKEY_CLASS};
     InitCommonControlsEx(&controls);
     const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -1311,9 +1508,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     ULONG_PTR token;
     if (Gdiplus::GdiplusStartup(&token, &input, nullptr) != Gdiplus::Ok) {
         if (SUCCEEDED(com)) CoUninitialize();
+        if (singleInstance) CloseHandle(singleInstance);
         return 1;
     }
-    const int result = Run(instance, show);
+    const int result = Run(instance, show, background);
+    if (singleInstance) CloseHandle(singleInstance);
     Gdiplus::GdiplusShutdown(token);
     if (SUCCEEDED(com)) CoUninitialize();
     if (result) MessageBoxW(nullptr, L"Не удалось запустить SnapXP.", L"SnapXP", MB_OK | MB_ICONERROR);
