@@ -134,21 +134,33 @@ Screenshot Compose(Bitmap& source, const Appearance& appearance) {
     const int height = source.GetHeight();
     const int shadowMargin = appearance.shadow ? 12 : 0;
     const int inset = padding + shadowMargin;
-    Screenshot output(new Bitmap(width + 2 * inset, height + 2 * inset, PixelFormat32bppARGB));
+    const int canvasWidth = appearance.canvasWidth ? static_cast<int>(appearance.canvasWidth) : width + 2 * inset;
+    const int canvasHeight = appearance.canvasHeight ? static_cast<int>(appearance.canvasHeight) : height + 2 * inset;
+    if (canvasWidth < width + 2 * inset || canvasHeight < height + 2 * inset) return {};
+    const int x = (canvasWidth - width) / 2;
+    const int y = (canvasHeight - height) / 2;
+    Screenshot output(new Bitmap(canvasWidth, canvasHeight, PixelFormat32bppARGB));
     if (output->GetLastStatus() != Ok) return {};
     Graphics graphics(output.get());
     const COLORREF color = appearance.background;
     graphics.Clear(appearance.transparent ? Color(0, 0, 0, 0)
                                           : Color(255, GetRValue(color), GetGValue(color), GetBValue(color)));
-    if (appearance.shadow) {
+    if (appearance.shadow && !appearance.mask) {
         for (int radius = 8; radius >= 0; --radius) {
             SolidBrush brush(Color(12, 0, 0, 0));
-            graphics.FillRectangle(&brush, inset - radius, inset + 4 - radius,
+            graphics.FillRectangle(&brush, x - radius, y + 4 - radius,
                                    width + radius * 2, height + radius * 2);
         }
     }
-    if (graphics.DrawImage(&source, Rect(inset, inset, width, height),
-                           0, 0, width, height, UnitPixel) != Ok) return {};
+    if (appearance.mask) {
+        ColorMatrix black = {{{0, 0, 0, 0, 0}, {0, 0, 0, 0, 0}, {0, 0, 0, 0, 0},
+                              {0, 0, 0, 1, 0}, {0, 0, 0, 0, 1}}};
+        ImageAttributes attributes;
+        if (attributes.SetColorMatrix(&black) != Ok ||
+            graphics.DrawImage(&source, Rect(x, y, width, height), 0, 0, width, height,
+                               UnitPixel, &attributes) != Ok) return {};
+    } else if (graphics.DrawImage(&source, Rect(x, y, width, height),
+                                  0, 0, width, height, UnitPixel) != Ok) return {};
     return output;
 }
 

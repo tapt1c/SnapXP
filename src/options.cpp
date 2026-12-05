@@ -1,0 +1,179 @@
+#include "options.h"
+#include "resource.h"
+
+#include <algorithm>
+#include <shlobj.h>
+
+namespace {
+constexpr wchar_t RegistryPath[] = L"Software\\SnapXP";
+constexpr wchar_t SettingsValue[] = L"Settings030";
+
+struct DialogState {
+    Options options;
+    HWND owner;
+    int hotkeyId;
+};
+
+bool IsDirectory(const wchar_t* path) {
+    const DWORD attributes = GetFileAttributesW(path);
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+void SetOptionCheck(HWND dialog, int id, bool enabled) {
+    CheckDlgButton(dialog, id, enabled ? BST_CHECKED : BST_UNCHECKED);
+}
+
+bool OptionChecked(HWND dialog, int id) {
+    return IsDlgButtonChecked(dialog, id) == BST_CHECKED;
+}
+
+void UpdateOutputControls(HWND dialog) {
+    const bool disk = SendDlgItemMessageW(dialog, IDC_OUTPUT, CB_GETCURSEL, 0, 0) == DiskOutput;
+    EnableWindow(GetDlgItem(dialog, IDC_FOLDER), disk);
+    EnableWindow(GetDlgItem(dialog, IDC_BROWSE), disk);
+    for (int i = 0; i <= MaskFrame; ++i) EnableWindow(GetDlgItem(dialog, IDC_FRAME_FIRST + i), disk);
+}
+
+void BrowseFolder(HWND dialog) {
+    BROWSEINFOW browse = {};
+    browse.hwndOwner = dialog;
+    browse.lpszTitle = L"Куда сохранять PNG?";
+    browse.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    PIDLIST_ABSOLUTE folder = SHBrowseForFolderW(&browse);
+    if (!folder) return;
+    wchar_t path[MAX_PATH];
+    if (SHGetPathFromIDListW(folder, path)) SetDlgItemTextW(dialog, IDC_FOLDER, path);
+    CoTaskMemFree(folder);
+}
+
+bool Apply(HWND dialog, DialogState& state) {
+    Options next = state.options;
+    next.output = static_cast<UINT>(SendDlgItemMessageW(dialog, IDC_OUTPUT, CB_GETCURSEL, 0, 0));
+    GetDlgItemTextW(dialog, IDC_FOLDER, next.folder, ARRAYSIZE(next.folder));
+    next.width = GetDlgItemInt(dialog, IDC_WIDTH, nullptr, FALSE);
+    next.height = GetDlgItemInt(dialog, IDC_HEIGHT, nullptr, FALSE);
+    next.canvasWidth = GetDlgItemInt(dialog, IDC_CANVAS_WIDTH, nullptr, FALSE);
+    next.canvasHeight = GetDlgItemInt(dialog, IDC_CANVAS_HEIGHT, nullptr, FALSE);
+    next.delay = GetDlgItemInt(dialog, IDC_DELAY, nullptr, FALSE);
+    next.pointer = OptionChecked(dialog, IDC_POINTER);
+    next.standardSmoothing = OptionChecked(dialog, IDC_CLEARTYPE);
+    next.noSystemShadow = OptionChecked(dialog, IDC_NATIVE_SHADOW);
+    next.centered = OptionChecked(dialog, IDC_CENTER);
+    next.hotkey = static_cast<UINT>(SendDlgItemMessageW(dialog, IDC_HOTKEY, HKM_GETHOTKEY, 0, 0));
+    next.titleState = static_cast<UINT>(SendDlgItemMessageW(dialog, IDC_TITLE_STATE, CB_GETCURSEL, 0, 0));
+    next.frames = 0;
+    for (int i = 0; i <= MaskFrame; ++i) {
+        if (OptionChecked(dialog, IDC_FRAME_FIRST + i)) next.frames |= 1u << i;
+    }
+    const wchar_t* error = nullptr;
+    if (next.output == DiskOutput && !IsDirectory(next.folder)) error = L"Выберите существующую папку.";
+    else if (next.output == DiskOutput && !next.frames) error = L"Отметьте хотя бы один вариант PNG.";
+    else if (!!next.width != !!next.height || next.width > 8192 || next.height > 8192 ||
+             next.canvasWidth > 8192 || next.canvasHeight > 8192 ||
+             (next.centered && (!next.canvasWidth || !next.canvasHeight))) {
+        error = L"Укажите обе стороны размером до 8192 пикселей. Для исходного размера окна введите 0 × 0.";
+    } else if (next.delay > 30) error = L"Задержка должна быть от 0 до 30 секунд.";
+    if (!error && next.hotkey != state.options.hotkey) {
+        UnregisterHotKey(state.owner, state.hotkeyId);
+        if (!RegisterCaptureKey(state.owner, state.hotkeyId, next.hotkey)) {
+            RegisterCaptureKey(state.owner, state.hotkeyId, state.options.hotkey);
+            error = L"Сочетание занято или недоступно.";
+        }
+    }
+    if (error) {
+        MessageBoxW(dialog, error, L"Настройки SnapXP", MB_OK | MB_ICONWARNING);
+        return false;
+    }
+    state.options = next;
+    return true;
+}
+
+INT_PTR CALLBACK OptionsProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (message == WM_INITDIALOG) {
+        auto* state = reinterpret_cast<DialogState*>(lParam);
+        SetWindowLongPtrW(dialog, DWLP_USER, reinterpret_cast<LONG_PTR>(state));
+        const auto& options = state->options;
+        for (const wchar_t* label : {L"Только предпросмотр", L"Сохранить PNG на диск", L"Копировать в буфер"}) {
+            SendDlgItemMessageW(dialog, IDC_OUTPUT, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
+        }
+        SendDlgItemMessageW(dialog, IDC_OUTPUT, CB_SETCURSEL, options.output, 0);
+        for (const wchar_t* label : {L"Текущая", L"Как у активного окна", L"Как у неактивного окна"}) {
+            SendDlgItemMessageW(dialog, IDC_TITLE_STATE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
+        }
+        SendDlgItemMessageW(dialog, IDC_TITLE_STATE, CB_SETCURSEL, options.titleState, 0);
+        SetDlgItemTextW(dialog, IDC_FOLDER, options.folder);
+        SendDlgItemMessageW(dialog, IDC_FOLDER, EM_SETLIMITTEXT, MAX_PATH - 1, 0);
+        const int fields[] = {IDC_WIDTH, IDC_HEIGHT, IDC_CANVAS_WIDTH, IDC_CANVAS_HEIGHT, IDC_DELAY};
+        const UINT values[] = {options.width, options.height, options.canvasWidth, options.canvasHeight, options.delay};
+        for (int i = 0; i < 5; ++i) {
+            SendDlgItemMessageW(dialog, fields[i], EM_SETLIMITTEXT, i == 4 ? 2 : 4, 0);
+            SetDlgItemInt(dialog, fields[i], values[i], FALSE);
+        }
+        SetOptionCheck(dialog, IDC_POINTER, options.pointer);
+        SetOptionCheck(dialog, IDC_CLEARTYPE, options.standardSmoothing);
+        SetOptionCheck(dialog, IDC_NATIVE_SHADOW, options.noSystemShadow);
+        CheckRadioButton(dialog, IDC_CROP, IDC_CENTER, options.centered ? IDC_CENTER : IDC_CROP);
+        SendDlgItemMessageW(dialog, IDC_HOTKEY, HKM_SETHOTKEY, options.hotkey, 0);
+        for (int i = 0; i <= MaskFrame; ++i) SetOptionCheck(dialog, IDC_FRAME_FIRST + i, options.frames & (1u << i));
+        UpdateOutputControls(dialog);
+        return TRUE;
+    }
+    if (message == WM_COMMAND) {
+        switch (LOWORD(wParam)) {
+        case IDC_OUTPUT:
+            if (HIWORD(wParam) == CBN_SELCHANGE) UpdateOutputControls(dialog);
+            return TRUE;
+        case IDC_BROWSE: BrowseFolder(dialog); return TRUE;
+        case IDOK: {
+            auto* state = reinterpret_cast<DialogState*>(GetWindowLongPtrW(dialog, DWLP_USER));
+            if (Apply(dialog, *state)) EndDialog(dialog, IDOK);
+            return TRUE;
+        }
+        case IDCANCEL: EndDialog(dialog, IDCANCEL); return TRUE;
+        }
+    }
+    return FALSE;
+}
+}
+
+bool RegisterCaptureKey(HWND owner, int id, UINT key) {
+    if (!LOBYTE(key)) return true;
+    const UINT flags = HIBYTE(key);
+    UINT modifiers = 0;
+    if (flags & HOTKEYF_CONTROL) modifiers |= MOD_CONTROL;
+    if (flags & HOTKEYF_SHIFT) modifiers |= MOD_SHIFT;
+    if (flags & HOTKEYF_ALT) modifiers |= MOD_ALT;
+    return RegisterHotKey(owner, id, modifiers, LOBYTE(key)) != FALSE;
+}
+
+bool EditOptions(HWND owner, HINSTANCE instance, Options& options, int hotkeyId) {
+    DialogState state = {options, owner, hotkeyId};
+    if (DialogBoxParamW(instance, MAKEINTRESOURCEW(IDD_OPTIONS), owner, OptionsProc,
+                        reinterpret_cast<LPARAM>(&state)) != IDOK) return false;
+    options = state.options;
+    return true;
+}
+
+Options LoadOptions() {
+    HKEY key;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, RegistryPath, 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) return {};
+    Options options;
+    DWORD size = sizeof(options), type = 0;
+    const LONG read = RegQueryValueExW(key, SettingsValue, nullptr, &type,
+                                      reinterpret_cast<BYTE*>(&options), &size);
+    RegCloseKey(key);
+    if (read != ERROR_SUCCESS || size != sizeof(options) || type != REG_BINARY ||
+        options.output > ClipboardOutput || options.titleState > 2 || options.width > 8192 || options.height > 8192 ||
+        options.canvasWidth > 8192 || options.canvasHeight > 8192 || options.delay > 30) return {};
+    options.folder[MAX_PATH - 1] = L'\0';
+    return options;
+}
+
+void SaveOptions(const Options& options) {
+    HKEY key;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, RegistryPath, 0, nullptr, 0, KEY_SET_VALUE,
+                        nullptr, &key, nullptr) != ERROR_SUCCESS) return;
+    RegSetValueExW(key, SettingsValue, 0, REG_BINARY,
+                   reinterpret_cast<const BYTE*>(&options), sizeof(options));
+    RegCloseKey(key);
+}

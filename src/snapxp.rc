@@ -1,1 +1,51 @@
 1 24 "src/snapxp.manifest"
+
+#include <windows.h>
+#include "resource.h"
+#pragma code_page(65001)
+
+IDD_OPTIONS DIALOGEX 0, 0, 366, 275
+STYLE DS_MODALFRAME | DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Настройки SnapXP"
+FONT 8, "Tahoma"
+BEGIN
+    GROUPBOX "Сохранение", -1, 7, 5, 352, 53
+    LTEXT "После захвата:", -1, 16, 19, 70, 10
+    COMBOBOX IDC_OUTPUT, 91, 16, 125, 64, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    EDITTEXT IDC_FOLDER, 16, 35, 270, 14, ES_AUTOHSCROLL
+    PUSHBUTTON "Обзор…", IDC_BROWSE, 293, 35, 57, 14
+
+    GROUPBOX "Захват", -1, 7, 66, 171, 106
+    LTEXT "Размер окна:", -1, 16, 82, 61, 10
+    EDITTEXT IDC_WIDTH, 83, 79, 34, 14, ES_NUMBER
+    LTEXT "×", -1, 120, 82, 8, 10
+    EDITTEXT IDC_HEIGHT, 130, 79, 34, 14, ES_NUMBER
+    LTEXT "0 × 0 — исходный размер", -1, 16, 97, 147, 10
+    LTEXT "Задержка, с:", -1, 16, 114, 64, 10
+    EDITTEXT IDC_DELAY, 83, 111, 34, 14, ES_NUMBER
+    AUTOCHECKBOX "Указатель мыши", IDC_POINTER, 16, 129, 150, 11
+    AUTOCHECKBOX "Заменять ClearType обычным", IDC_CLEARTYPE, 16, 143, 152, 11
+    AUTOCHECKBOX "Скрывать системные тени", IDC_NATIVE_SHADOW, 16, 157, 152, 11
+
+    GROUPBOX "Холст", -1, 186, 66, 173, 64
+    LTEXT "Размер PNG:", -1, 195, 82, 65, 10
+    EDITTEXT IDC_CANVAS_WIDTH, 261, 79, 35, 14, ES_NUMBER
+    LTEXT "×", -1, 299, 82, 8, 10
+    EDITTEXT IDC_CANVAS_HEIGHT, 307, 79, 35, 14, ES_NUMBER
+    AUTORADIOBUTTON "По размеру снимка", IDC_CROP, 195, 98, 148, 10, WS_GROUP
+    AUTORADIOBUTTON "По центру заданного холста", IDC_CENTER, 195, 113, 154, 10
+
+    GROUPBOX "Горячая клавиша", -1, 186, 137, 173, 35, WS_GROUP
+    CONTROL "", IDC_HOTKEY, "msctls_hotkey32", WS_TABSTOP | WS_BORDER, 195, 150, 155, 14
+
+    GROUPBOX "Варианты для автоматического сохранения на диск", -1, 7, 180, 352, 45
+    AUTOCHECKBOX "Как в предпросмотре", IDC_FRAME_FIRST, 16, 193, 111, 11
+    AUTOCHECKBOX "Светлый фон", IDC_FRAME_FIRST+1, 132, 193, 92, 11
+    AUTOCHECKBOX "Тёмный фон", IDC_FRAME_FIRST+2, 242, 193, 97, 11
+    AUTOCHECKBOX "Прозрачный фон", IDC_FRAME_FIRST+3, 16, 208, 110, 11
+    AUTOCHECKBOX "Чёрная маска окна", IDC_FRAME_FIRST+4, 132, 208, 111, 11
+    LTEXT "Рамка окна:", -1, 16, 236, 70, 10
+    COMBOBOX IDC_TITLE_STATE, 86, 233, 142, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    DEFPUSHBUTTON "OK", IDOK, 241, 254, 55, 14
+    PUSHBUTTON "Отмена", IDCANCEL, 304, 254, 55, 14
+END

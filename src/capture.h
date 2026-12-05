@@ -9,6 +9,9 @@ struct Appearance {
     bool shadow;
     bool transparent;
     COLORREF background;
+    UINT canvasWidth;
+    UINT canvasHeight;
+    bool mask;
 };
 
 using Screenshot = std::unique_ptr<Gdiplus::Bitmap>;
