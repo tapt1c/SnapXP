@@ -33,6 +33,8 @@ constexpr int CompactWidth = 514;
 constexpr int CompactHeight = 99;
 constexpr int ToolbarHeight = 46;
 constexpr int SidebarWidth = 286;
+constexpr int CaptureGroupTop = 57;
+constexpr int AppearanceGroupTop = 366;
 constexpr int CaptureHotkey = 1;
 constexpr wchar_t MainClass[] = L"SnapXP.Main";
 constexpr wchar_t PickerClass[] = L"SnapXP.Picker";
@@ -46,6 +48,7 @@ struct App {
     HWND target = nullptr;
     HFONT font = nullptr;
     HFONT headingFont = nullptr;
+    HFONT groupHeadingFont = nullptr;
     HTHEME explorerTheme = nullptr;
     HTHEME toolbarTheme = nullptr;
     HTHEME buttonTheme = nullptr;
@@ -979,8 +982,12 @@ void ThemeSurface(HTHEME theme, HDC dc, int part, const RECT& bounds, int fallba
     }
 }
 
+RECT GroupHeader(int top) {
+    return {12, top, SidebarWidth - 12, top + 24};
+}
+
 void DrawGroup(App& app, HDC dc, int top, int bottom) {
-    const RECT header = {12, top, SidebarWidth - 12, top + 24};
+    const RECT header = GroupHeader(top);
     const RECT body = {header.left, header.bottom, header.right, bottom};
     const bool themedBody = app.shellTheme.body == CLR_INVALID && app.explorerTheme &&
         SUCCEEDED(DrawThemeBackground(app.explorerTheme, dc, EBP_NORMALGROUPBACKGROUND, 0, &body, nullptr));
@@ -1025,8 +1032,8 @@ void DrawBackdrop(App& app, HDC dc, const RECT& client) {
                                               Gdiplus::LinearGradientModeVertical);
         surface.FillRectangle(&gradient, area);
     }
-    DrawGroup(app, dc, 57, 356);
-    DrawGroup(app, dc, 366, 461);
+    DrawGroup(app, dc, CaptureGroupTop, 356);
+    DrawGroup(app, dc, AppearanceGroupTop, 461);
 
     const RECT footer = {SidebarWidth, client.bottom - 39, client.right, client.bottom};
     FillRect(dc, &footer, GetSysColorBrush(COLOR_BTNFACE));
@@ -1058,8 +1065,18 @@ bool CopyBackdrop(App& app, HDC target, const RECT& client, const RECT& clip) {
 void DrawPreview(App& app, HDC dc, const RECT& client) {
     const COLORREF text = app.shellTheme.headingText != CLR_INVALID ? app.shellTheme.headingText :
                           PartColor(app.explorerTheme, EBP_NORMALGROUPHEAD, TMT_TEXTCOLOR, COLOR_BTNTEXT);
-    Label(dc, app.headingFont, L"Захват", 20, 62, text);
-    Label(dc, app.headingFont, L"Оформление", 20, 371, text);
+    const HFONT groupFont = app.groupHeadingFont ? app.groupHeadingFont : app.font;
+    const HGDIOBJ oldFont = SelectObject(dc, groupFont);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, text);
+    RECT capture = GroupHeader(CaptureGroupTop);
+    RECT appearance = GroupHeader(AppearanceGroupTop);
+    InflateRect(&capture, -12, 0);
+    InflateRect(&appearance, -12, 0);
+    constexpr UINT headingFormat = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
+    DrawTextW(dc, L"Захват", -1, &capture, headingFormat);
+    DrawTextW(dc, L"Оформление", -1, &appearance, headingFormat);
+    SelectObject(dc, oldFont);
     Label(dc, app.headingFont, L"Предпросмотр", SidebarWidth + 14, 59, GetSysColor(COLOR_WINDOWTEXT));
     RECT preview = {SidebarWidth + 14, 84, client.right - 14, client.bottom - 49};
     if (IsRectEmpty(&preview)) return;
@@ -1251,7 +1268,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
                 if (app->image) StatusText(*app, CopyImage(hwnd, *app->image)
                                           ? L"Снимок скопирован." : L"Не удалось открыть буфер обмена.");
                 return 0;
-            case About: ShellAboutW(hwnd, L"SnapXP", L"Версия 0.4.2\nСнимки окон и экрана", app->icon); return 0;
+            case About: ShellAboutW(hwnd, L"SnapXP", L"Версия 0.4.3\nСнимки окон и экрана", app->icon); return 0;
             }
         }
         if (LOWORD(wParam) == Padding && HIWORD(wParam) == EN_CHANGE && app->source) RefreshImage(*app);
@@ -1446,6 +1463,8 @@ int Run(HINSTANCE instance, int show, bool background) {
             app.font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
             app.headingFont = CreateFontW(-14, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                            0, 0, DEFAULT_QUALITY, DEFAULT_PITCH, L"Tahoma");
+            app.groupHeadingFont = CreateFontW(-12, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                                0, 0, DEFAULT_QUALITY, DEFAULT_PITCH, L"Tahoma");
             AddControls(app);
             ApplyOptions(app);
             ApplyView(app);
@@ -1474,6 +1493,7 @@ int Run(HINSTANCE instance, int show, bool background) {
     UnregisterClassW(MainClass, instance);
     DeleteObject(blue);
     if (app.headingFont) DeleteObject(app.headingFont);
+    if (app.groupHeadingFont) DeleteObject(app.groupHeadingFont);
     if (app.menuArrow) ImageList_Destroy(app.menuArrow);
     for (HIMAGELIST images : app.buttonImages) {
         if (images) ImageList_Destroy(images);
