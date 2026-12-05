@@ -16,10 +16,10 @@
 namespace {
 enum Control {
     Pick = 100, Mode, Delay, Padding, Pointer, VisiblePixels, Transparent, Shadow,
-    Background, Save, Copy, About, Status, Targets, Reload, Instructions,
+    Background, Save, Copy, Status = 112, Targets, Reload, Instructions,
     SwitchView, Settings, QuickDelay, PaddingLabel, DelayLabel, OpenFolder, More, ExitProgram, RestoreProgram
 };
-constexpr int CommandButtons[] = {Save, Copy, About, Settings, Pick, OpenFolder, SwitchView, Reload, Background};
+constexpr int CommandButtons[] = {Save, Copy, Settings, Pick, OpenFolder, SwitchView, Reload, Background};
 
 enum CaptureMode { Window, Element, Area, Desktop, Taskbar };
 constexpr UINT_PTR CaptureTimer = 1;
@@ -75,11 +75,10 @@ struct App {
     HICON smallIcon = nullptr;
     HICON folderIcon = nullptr;
     HICON copyIcon = nullptr;
-    HICON helpIcon = nullptr;
     HICON settingsIcon = nullptr;
     HICON captureIcon = nullptr;
     HIMAGELIST menuArrow = nullptr;
-    HIMAGELIST buttonImages[6] = {};
+    HIMAGELIST buttonImages[5] = {};
     RECT bounds = {};
     POINT anchor = {};
     bool dragging = false;
@@ -723,7 +722,6 @@ void AddControls(App& app) {
 
     ControlAt(app, L"BUTTON", Tr(L"Сохранить PNG…"), WS_TABSTOP, Save, 0, 0, 136, 28);
     ControlAt(app, L"BUTTON", Tr(L"Копировать"), WS_TABSTOP, Copy, 0, 0, 112, 28);
-    ControlAt(app, L"BUTTON", Tr(L"О программе"), WS_TABSTOP, About, 0, 0, 108, 28);
     ControlAt(app, L"STATIC", L"", SS_ENDELLIPSIS, Status, 0, 0, 380, 19);
     CheckDlgButton(app.main, Transparent, BST_CHECKED);
     ControlAt(app, L"BUTTON", Tr(L"Расширенный вид"), WS_TABSTOP, SwitchView, 0, 0, 127, 26);
@@ -736,7 +734,7 @@ void AddControls(App& app) {
     for (const wchar_t* delay : {Tr(L"Без задержки"), Tr(L"1 секунда"), Tr(L"2 секунды"), Tr(L"3 секунды"), Tr(L"5 секунд"), Tr(L"Своя задержка")}) {
         SendMessageW(quick, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(delay));
     }
-    const HICON icons[] = {app.folderIcon, app.copyIcon, app.helpIcon, app.settingsIcon, app.captureIcon, app.folderIcon};
+    const HICON icons[] = {app.folderIcon, app.copyIcon, app.settingsIcon, app.captureIcon, app.folderIcon};
     for (int id : CommandButtons) SetWindowSubclass(GetDlgItem(app.main, id), CommandButtonProc, 1, 0);
     for (size_t i = 0; i < ARRAYSIZE(icons); ++i) {
         if (!icons[i]) continue;
@@ -811,7 +809,6 @@ void Layout(App& app, const RECT& client) {
         MoveWindow(GetDlgItem(app.main, Mode), 20, 92, 246, 145, TRUE);
         MoveWindow(GetDlgItem(app.main, Targets), 20, 143, 246, 99, TRUE);
         MoveWindow(GetDlgItem(app.main, Pick), 112, 250, 154, 27, TRUE);
-        MoveWindow(GetDlgItem(app.main, About), 20, bottom - 37, 115, 27, TRUE);
         MoveWindow(GetDlgItem(app.main, OpenFolder), 10, 9, 87, 28, TRUE);
         MoveWindow(GetDlgItem(app.main, Save), 103, 9, 130, 28, TRUE);
         MoveWindow(GetDlgItem(app.main, Copy), 239, 9, 111, 28, TRUE);
@@ -837,7 +834,7 @@ void ApplyView(App& app) {
     }
     for (int id : {QuickDelay, More}) ShowWindow(GetDlgItem(app.main, id), app.options.advanced ? SW_HIDE : SW_SHOW);
     for (int id : {Targets, Reload, Instructions, VisiblePixels, Pointer, DelayLabel, Delay,
-                   Transparent, Shadow, PaddingLabel, Padding, Background, Save, Copy, About, Settings, SwitchView}) {
+                   Transparent, Shadow, PaddingLabel, Padding, Background, Save, Copy, Settings, SwitchView}) {
         ShowWindow(GetDlgItem(app.main, id), app.options.advanced ? SW_SHOW : SW_HIDE);
     }
     SetDlgItemTextW(app.main, SwitchView, app.options.advanced ? Tr(L"Простой вид") : Tr(L"Расширенный вид"));
@@ -861,7 +858,6 @@ void ShowMoreMenu(App& app) {
     AppendMenuW(menu, exportFlags, Save, Tr(L"Сохранить PNG…"));
     AppendMenuW(menu, exportFlags, Copy, Tr(L"Копировать"));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, About, Tr(L"О программе"));
     AppendMenuW(menu, MF_STRING, ExitProgram, Tr(L"Выйти из SnapXP"));
     RECT anchor;
     GetWindowRect(GetDlgItem(app.main, More), &anchor);
@@ -891,7 +887,7 @@ void ShowTrayMenu(App& app) {
 
 void OpenSettings(App& app) {
     const Language previous = app.options.language;
-    if (EditOptions(app.main, app.instance, app.options, CaptureHotkey)) {
+    if (EditOptions(app.main, app.instance, app.options, CaptureHotkey, app.icon)) {
         if (app.options.language != previous) {
             SetInterfaceLanguage(app.options.language);
             TranslateWindowLabels(app.main);
@@ -1294,16 +1290,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
                 if (app->image) StatusText(*app, CopyImage(hwnd, *app->image)
                                           ? Tr(L"Снимок скопирован.") : Tr(L"Не удалось открыть буфер обмена."));
                 return 0;
-            case About: {
-                // Older ShellAbout implementations can modify their input strings.
-                wchar_t name[] = L"SnapXP 0.4.7";
-                wchar_t description[192];
-                lstrcpynW(description,
-                          Tr(L"Автор идеи - Daniel Myslivets\nИнструмент для создания снимков разных частей экрана"),
-                          ARRAYSIZE(description));
-                ShellAboutW(hwnd, name, description, app->icon);
-                return 0;
-            }
+
             }
         }
         if (LOWORD(wParam) == Padding && HIWORD(wParam) == EN_CHANGE && app->source) RefreshImage(*app);
@@ -1468,7 +1455,6 @@ int Run(HINSTANCE instance, int show, bool background) {
                                                  GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0));
     app.folderIcon = ShellIcon(4, true);
     app.copyIcon = ShellIcon(1, true);
-    app.helpIcon = ShellIcon(23, true);
     app.settingsIcon = ShellIcon(21, true);
     app.captureIcon = ShellIcon(0, true);
     HBRUSH blue = CreateSolidBrush(RGB(0, 110, 220));
@@ -1534,7 +1520,7 @@ int Run(HINSTANCE instance, int show, bool background) {
     for (HIMAGELIST images : app.buttonImages) {
         if (images) ImageList_Destroy(images);
     }
-    for (HICON icon : {app.icon, app.smallIcon, app.folderIcon, app.copyIcon, app.helpIcon, app.settingsIcon, app.captureIcon}) {
+    for (HICON icon : {app.icon, app.smallIcon, app.folderIcon, app.copyIcon, app.settingsIcon, app.captureIcon}) {
         if (icon) DestroyIcon(icon);
     }
     return result;

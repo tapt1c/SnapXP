@@ -80,7 +80,7 @@ const Translation Strings[] = {
     {L"Здесь появится снимок", L"Your screenshot will appear here"},
     {L"Папка со снимками недоступна.", L"The screenshot folder is unavailable."},
     {L"Не удалось открыть буфер обмена.", L"Could not open the clipboard."},
-    {L"Автор идеи - Daniel Myslivets\nИнструмент для создания снимков разных частей экрана", L"Original idea by Daniel Myslivets\nA tool for taking screenshots of different parts of the screen"},
+    {L"Автор идеи - Даниэль Мысливец\nСоздание снимков разных частей экрана", L"Original idea by Daniel Myslivets\nCapture different parts of the screen"},
     {L"Горячая клавиша занята. Используйте кнопку захвата.", L"The hotkey is in use. Use the capture button."},
     {L"Не удалось запустить SnapXP.", L"Could not start SnapXP."},
     {L"Куда сохранять PNG?", L"Where should PNG files be saved?"},

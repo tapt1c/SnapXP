@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cwchar>
 #include <shlobj.h>
+#include <shellapi.h>
 
 namespace {
 constexpr wchar_t RegistryPath[] = L"Software\\SnapXP";
@@ -46,6 +47,7 @@ struct DialogState {
     Options options;
     HWND owner;
     int hotkeyId;
+    HICON appIcon;
 };
 
 bool IsDirectory(const wchar_t* path) {
@@ -77,7 +79,7 @@ const SettingsPage Pages[] = {
                 IDC_POINTER, IDC_CLEARTYPE, IDC_NATIVE_SHADOW}},
     {L"Оформление", {IDC_CANVAS_LABEL, IDC_CANVAS_WIDTH, IDC_CANVAS_BY, IDC_CANVAS_HEIGHT,
                      IDC_CROP, IDC_CENTER, IDC_FRAME_LABEL, IDC_TITLE_STATE}},
-    {L"Программа", {IDC_LANGUAGE_LABEL, IDC_LANGUAGE, IDC_STARTUP, IDC_CLOSE_TO_TRAY}}
+    {L"Программа", {IDC_LANGUAGE_LABEL, IDC_LANGUAGE, IDC_STARTUP, IDC_CLOSE_TO_TRAY, IDC_ABOUT}}
 };
 
 void ShowPage(HWND dialog, int page) {
@@ -235,6 +237,16 @@ INT_PTR CALLBACK OptionsProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lP
         case IDC_OUTPUT:
             if (HIWORD(wParam) == CBN_SELCHANGE) UpdateOutputControls(dialog);
             return TRUE;
+        case IDC_ABOUT: {
+            const auto* state = reinterpret_cast<const DialogState*>(GetWindowLongPtrW(dialog, DWLP_USER));
+            // Older ShellAbout implementations can modify their input strings.
+            wchar_t name[] = L"SnapXP 0.4.8";
+            wchar_t description[192];
+            lstrcpynW(description, Tr(L"Автор идеи - Даниэль Мысливец\nСоздание снимков разных частей экрана"),
+                      ARRAYSIZE(description));
+            ShellAboutW(dialog, name, description, state->appIcon);
+            return TRUE;
+        }
         case IDC_BROWSE: BrowseFolder(dialog); return TRUE;
         case IDOK: {
             auto* state = reinterpret_cast<DialogState*>(GetWindowLongPtrW(dialog, DWLP_USER));
@@ -258,8 +270,8 @@ bool RegisterCaptureKey(HWND owner, int id, UINT key) {
     return RegisterHotKey(owner, id, modifiers, LOBYTE(key)) != FALSE;
 }
 
-bool EditOptions(HWND owner, HINSTANCE instance, Options& options, int hotkeyId) {
-    DialogState state = {options, owner, hotkeyId};
+bool EditOptions(HWND owner, HINSTANCE instance, Options& options, int hotkeyId, HICON appIcon) {
+    DialogState state = {options, owner, hotkeyId, appIcon};
     if (DialogBoxParamW(instance, MAKEINTRESOURCEW(IDD_OPTIONS), owner, OptionsProc,
                         reinterpret_cast<LPARAM>(&state)) != IDOK) return false;
     options = state.options;

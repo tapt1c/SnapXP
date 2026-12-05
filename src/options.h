@@ -24,7 +24,7 @@ struct Options {
     Language language = Language::Russian;
 };
 
-bool EditOptions(HWND owner, HINSTANCE instance, Options& options, int hotkeyId);
+bool EditOptions(HWND owner, HINSTANCE instance, Options& options, int hotkeyId, HICON appIcon);
 bool RegisterCaptureKey(HWND owner, int id, UINT key);
 Options LoadOptions();
 void SaveOptions(const Options& options);

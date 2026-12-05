@@ -52,6 +52,8 @@ BEGIN
     AUTOCHECKBOX "Запускать с Windows без окна", IDC_STARTUP, 101, 42, 188, 11
     AUTOCHECKBOX "Закрывать окно в трей", IDC_CLOSE_TO_TRAY, 101, 57, 188, 11
 
+    PUSHBUTTON "О программе", IDC_ABOUT, 101, 80, 90, 15
+
     DEFPUSHBUTTON "OK", IDOK, 181, 135, 55, 14, WS_GROUP
     PUSHBUTTON "Отмена", IDCANCEL, 244, 135, 55, 14
 END
