@@ -22,6 +22,7 @@ struct Options {
     BOOL advanced = FALSE;
     BOOL closeToTray = TRUE;
     Language language = Language::Russian;
+    BOOL officeStyle = TRUE;
 };
 
 bool EditOptions(HWND owner, HINSTANCE instance, Options& options, int hotkeyId, HICON appIcon);

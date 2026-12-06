@@ -1,4 +1,4 @@
-#include <wxx_wincore.h>
+#include "office_style.h"
 
 #include "capture.h"
 #include "options.h"
@@ -21,7 +21,7 @@ enum Control {
     Background, Save, Copy, Status = 112, Targets, Reload, Instructions,
     SwitchView, Settings, QuickDelay, PaddingLabel, DelayLabel, OpenFolder, More, ExitProgram, RestoreProgram
 };
-constexpr int CommandButtons[] = {Save, Copy, Settings, Pick, OpenFolder, SwitchView, Reload, Background};
+constexpr int CommandButtons[] = {Save, Copy, Settings, Pick, OpenFolder, SwitchView, Reload, Background, More};
 
 enum CaptureMode { Window, Element, Area, Desktop, Taskbar };
 constexpr UINT_PTR CaptureTimer = 1;
@@ -33,10 +33,13 @@ constexpr UINT ExitSystemMenu = 0x1000;
 constexpr UINT TrayIconId = 1;
 constexpr int CompactWidth = 514;
 constexpr int CompactHeight = 99;
-constexpr int ToolbarHeight = 46;
+constexpr int ToolbarHeight = 38;
+constexpr int CompactToolbarHeight = 35;
+constexpr int ToolbarSeparatorX = 307;
 constexpr wchar_t CommandHover[] = L"SnapXP.CommandHover";
 
-bool IsToolbarCommand(UINT id) {
+bool IsToolbarCommand(bool advanced, UINT id) {
+    if (!advanced) return id == Pick || id == OpenFolder || id == More;
     return id == OpenFolder || id == Save || id == Copy || id == Settings || id == SwitchView;
 }
 constexpr int SidebarWidth = 286;
@@ -683,7 +686,7 @@ LRESULT CALLBACK CommandButtonProc(HWND button, UINT message, WPARAM wParam, LPA
     if (message == WM_ERASEBKGND && (GetWindowLongW(button, GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW) {
         return TRUE;
     }
-    if (message == WM_MOUSEMOVE && IsToolbarCommand(GetDlgCtrlID(button)) &&
+    if (message == WM_MOUSEMOVE &&
         (GetWindowLongW(button, GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW &&
         !GetPropW(button, CommandHover)) {
         TRACKMOUSEEVENT tracking = {sizeof(tracking), TME_LEAVE, button, 0};
@@ -829,11 +832,11 @@ void Layout(App& app, const RECT& client) {
         MoveWindow(GetDlgItem(app.main, Mode), 20, 92, 246, 145, TRUE);
         MoveWindow(GetDlgItem(app.main, Targets), 20, 143, 246, 99, TRUE);
         MoveWindow(GetDlgItem(app.main, Pick), 112, 250, 154, 27, TRUE);
-        MoveWindow(GetDlgItem(app.main, OpenFolder), 10, 9, 87, 28, TRUE);
-        MoveWindow(GetDlgItem(app.main, Save), 103, 9, 130, 28, TRUE);
-        MoveWindow(GetDlgItem(app.main, Copy), 239, 9, 111, 28, TRUE);
-        MoveWindow(GetDlgItem(app.main, Settings), 356, 9, 111, 28, TRUE);
-        MoveWindow(GetDlgItem(app.main, SwitchView), client.right - 130, 9, 120, 28, TRUE);
+        MoveWindow(GetDlgItem(app.main, OpenFolder), 8, 7, 73, 24, TRUE);
+        MoveWindow(GetDlgItem(app.main, Save), 83, 7, 128, 24, TRUE);
+        MoveWindow(GetDlgItem(app.main, Copy), 213, 7, 91, 24, TRUE);
+        MoveWindow(GetDlgItem(app.main, Settings), 311, 7, 103, 24, TRUE);
+        MoveWindow(GetDlgItem(app.main, SwitchView), client.right - 116, 7, 108, 24, TRUE);
         MoveWindow(GetDlgItem(app.main, Status), SidebarWidth + 14, bottom - 31,
                    std::max(1L, client.right - SidebarWidth - 27), 19, TRUE);
     } else {
@@ -846,16 +849,33 @@ void Layout(App& app, const RECT& client) {
     }
 }
 
-void ApplyView(App& app) {
+bool UseOfficeStyle(const App& app) {
+    return app.options.officeStyle && app.themed;
+}
+
+bool PaintCustomView(const App& app) {
+    return app.options.advanced || UseOfficeStyle(app);
+}
+
+void UpdateCommandStyles(App& app) {
     // Let USER32 compose the parent and child controls together on XP.
     const LONG style = GetWindowLongW(app.main, GWL_EXSTYLE);
-    const LONG nextStyle = app.options.advanced ? style | WS_EX_COMPOSITED : style & ~WS_EX_COMPOSITED;
+    const LONG nextStyle = PaintCustomView(app) ? style | WS_EX_COMPOSITED : style & ~WS_EX_COMPOSITED;
     if (style != nextStyle) SetWindowLongW(app.main, GWL_EXSTYLE, nextStyle);
     for (int id : CommandButtons) {
         HWND button = GetDlgItem(app.main, id);
-        SendMessageW(button, BM_SETSTYLE, app.options.advanced ? BS_OWNERDRAW :
+        RemovePropW(button, CommandHover);
+        SendMessageW(button, BM_SETSTYLE, PaintCustomView(app) ? BS_OWNERDRAW :
                      id == Pick ? BS_DEFPUSHBUTTON : BS_PUSHBUTTON, TRUE);
     }
+}
+
+void DiscardBackdrop(App& app);
+void ResetViewTheme(App& app);
+
+void ApplyView(App& app) {
+    DiscardBackdrop(app);
+    UpdateCommandStyles(app);
     for (int id : {QuickDelay, More}) ShowWindow(GetDlgItem(app.main, id), app.options.advanced ? SW_HIDE : SW_SHOW);
     for (int id : {Targets, Reload, Instructions, VisiblePixels, Pointer, DelayLabel, Delay,
                    Transparent, Shadow, PaddingLabel, Padding, Background, Save, Copy, Settings, SwitchView}) {
@@ -912,6 +932,7 @@ void ShowTrayMenu(App& app) {
 
 void OpenSettings(App& app) {
     const Language previous = app.options.language;
+    const bool previousStyle = app.options.officeStyle;
     if (EditOptions(app.main, app.instance, app.options, CaptureHotkey, app.icon)) {
         if (app.options.language != previous) {
             SetInterfaceLanguage(app.options.language);
@@ -925,6 +946,7 @@ void OpenSettings(App& app) {
             UpdateMode(app);
             RedrawWindow(app.main, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
         }
+        if (previousStyle != !!app.options.officeStyle) ResetViewTheme(app);
         ApplyOptions(app);
         SaveOptions(app.options);
     }
@@ -936,14 +958,6 @@ void Label(HDC dc, HFONT font, const wchar_t* text, int x, int y, COLORREF color
     SetTextColor(dc, color);
     TextOutW(dc, x, y, text, lstrlenW(text));
     SelectObject(dc, old);
-}
-
-COLORREF Blend(COLORREF base, COLORREF tint, int percent) {
-    const auto mix = [percent](BYTE a, BYTE b) {
-        return static_cast<BYTE>((a * (100 - percent) + b * percent) / 100);
-    };
-    return RGB(mix(GetRValue(base), GetRValue(tint)), mix(GetGValue(base), GetGValue(tint)),
-               mix(GetBValue(base), GetBValue(tint)));
 }
 
 COLORREF SampleGroup(HWND window, HTHEME theme, COLORREF fallback) {
@@ -982,10 +996,7 @@ void ResetViewTheme(App& app) {
     if (app.buttonTheme) CloseThemeData(app.buttonTheme);
     app.buttonTheme = nullptr;
     app.explorerTheme = nullptr;
-    HIGHCONTRASTW contrast = {};
-    contrast.cbSize = sizeof(contrast);
-    app.highContrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
-                       (contrast.dwFlags & HCF_HIGHCONTRASTON);
+    app.highContrast = HighContrastEnabled();
     app.themed = IsThemeActive() && !app.highContrast;
     if (app.themed) app.shellTheme.Load();
     else app.shellTheme.Clear();
@@ -1011,6 +1022,7 @@ void ResetViewTheme(App& app) {
                      SampleGroup(app.main, app.explorerTheme, defaultGroup);
     if (app.groupBrush) DeleteObject(app.groupBrush);
     app.groupBrush = CreateSolidBrush(app.groupColor);
+    UpdateCommandStyles(app);
     RedrawWindow(app.main, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
 
@@ -1056,22 +1068,26 @@ Gdiplus::Color PreviewTile(int baseColor, int tintColor, int tintPercent) {
 }
 
 void DrawBackdrop(App& app, HDC dc, const RECT& client) {
-    FillRect(dc, &client, GetSysColorBrush(COLOR_WINDOW));
+    FillRect(dc, &client, GetSysColorBrush(app.options.advanced ? COLOR_WINDOW : COLOR_BTNFACE));
 
-    const RECT toolbar = {0, 0, client.right, ToolbarHeight};
-    const RECT divider = {0, ToolbarHeight - 1, client.right, ToolbarHeight};
-    if (app.themed) {
+    const int toolbarHeight = app.options.advanced ? ToolbarHeight : CompactToolbarHeight;
+    const RECT toolbar = {0, 0, client.right, toolbarHeight};
+    const RECT divider = {0, toolbarHeight - 1, client.right, toolbarHeight};
+    if (UseOfficeStyle(app)) {
         const COLORREF face = GetSysColor(COLOR_BTNFACE);
         Win32xx::CDC surface(dc);
-        surface.GradientFill(Blend(face, GetSysColor(COLOR_WINDOW), 75),
-                             Blend(face, app.sidebarStart, 30), toolbar, TRUE);
+        DrawOfficeBand(surface, toolbar, app.sidebarStart);
         surface.SolidFill(Blend(face, app.sidebarStart, 55), divider);
-        const RECT separator = {352, 11, 353, ToolbarHeight - 11};
-        surface.SolidFill(Blend(face, app.sidebarStart, 48), separator);
+        if (app.options.advanced) {
+            const RECT separator = {ToolbarSeparatorX, 9, ToolbarSeparatorX + 1, toolbarHeight - 9};
+            surface.SolidFill(Blend(face, app.sidebarStart, 48), separator);
+        }
     } else {
         FillRect(dc, &toolbar, GetSysColorBrush(COLOR_BTNFACE));
         FillRect(dc, &divider, GetSysColorBrush(COLOR_3DSHADOW));
     }
+
+    if (!app.options.advanced) return;
 
     const RECT sidebar = {0, ToolbarHeight, SidebarWidth, client.bottom};
     FillRect(dc, &sidebar, GetSysColorBrush(COLOR_BTNFACE));
@@ -1164,17 +1180,17 @@ void DrawPreview(App& app, HDC dc, const RECT& client) {
 }
 
 void PaintBackgroundRegion(App& app, HDC dc, const RECT& client, const RECT& clip) {
-    if (!CopyBackdrop(app, dc, client, clip)) FillRect(dc, &clip, GetSysColorBrush(COLOR_WINDOW));
+    if (!CopyBackdrop(app, dc, client, clip)) FillRect(dc, &clip, GetSysColorBrush(app.options.advanced ? COLOR_WINDOW : COLOR_BTNFACE));
 }
 
-void PaintExpandedView(App& app, HDC target, const RECT& client, const RECT& clip) {
+void PaintMainView(App& app, HDC target, const RECT& client, const RECT& clip) {
     if (IsRectEmpty(&clip)) return;
     const HDC memory = CreateCompatibleDC(target);
     const HBITMAP image = CreateCompatibleBitmap(target, client.right, client.bottom);
     const HGDIOBJ original = memory && image ? SelectObject(memory, image) : nullptr;
     if (original) {
         if (!CopyBackdrop(app, memory, client, client)) DrawBackdrop(app, memory, client);
-        DrawPreview(app, memory, client);
+        if (app.options.advanced) DrawPreview(app, memory, client);
         // The paint DC owns the update region and excludes child controls.
         BitBlt(target, clip.left, clip.top, clip.right - clip.left, clip.bottom - clip.top,
                memory, clip.left, clip.top, SRCCOPY);
@@ -1212,7 +1228,7 @@ void PaintCommand(App& app, const DRAWITEMSTRUCT& item) {
     const int state = disabled ? PBS_DISABLED : pressed ? PBS_PRESSED : (item.itemState & ODS_HOTLIGHT) ?
                       PBS_HOT : focused ? PBS_DEFAULTED : PBS_NORMAL;
     RECT textRect = button;
-    const bool officeButton = original && app.themed && IsToolbarCommand(item.CtlID);
+    const bool officeButton = original && UseOfficeStyle(app) && IsToolbarCommand(app.options.advanced, item.CtlID);
     if (officeButton && !disabled && (pressed || GetPropW(item.hwndItem, CommandHover))) {
         Win32xx::CDC surface(dc);
         RECT inside = button;
@@ -1229,7 +1245,16 @@ void PaintCommand(App& app, const DRAWITEMSTRUCT& item) {
                         (pressed ? DFCS_PUSHED : 0));
         if (pressed) OffsetRect(&textRect, 1, 1);
     }
-    InflateRect(&textRect, -5, -2);
+    InflateRect(&textRect, officeButton ? -4 : -5, -2);
+    bool hasIcon = false;
+    if (item.CtlID == More && app.menuArrow) {
+        int arrowWidth, arrowHeight;
+        if (ImageList_GetIconSize(app.menuArrow, &arrowWidth, &arrowHeight)) {
+            ImageList_Draw(app.menuArrow, 0, dc, textRect.right - arrowWidth - 3,
+                           button.top + (height - arrowHeight) / 2, ILD_TRANSPARENT);
+            textRect.right -= arrowWidth + 4;
+        }
+    }
     for (size_t i = 0; i < ARRAYSIZE(app.buttonImages); ++i) {
         if (CommandButtons[i] != static_cast<int>(item.CtlID) || !app.buttonImages[i]) continue;
         int iconWidth, iconHeight;
@@ -1237,7 +1262,8 @@ void PaintCommand(App& app, const DRAWITEMSTRUCT& item) {
             ImageList_Draw(app.buttonImages[i], 0, dc, textRect.left,
                            button.top + (height - iconHeight) / 2,
                            disabled ? ILD_BLEND50 : ILD_TRANSPARENT);
-            textRect.left += iconWidth + 3;
+            textRect.left += iconWidth + 4;
+            hasIcon = true;
         }
         break;
     }
@@ -1245,7 +1271,7 @@ void PaintCommand(App& app, const DRAWITEMSTRUCT& item) {
     GetWindowTextW(item.hwndItem, text, ARRAYSIZE(text));
     const HGDIOBJ oldFont = SelectObject(dc, app.font);
     SetBkMode(dc, TRANSPARENT);
-    const DWORD format = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
+    const DWORD format = (officeButton && hasIcon ? DT_LEFT : DT_CENTER) | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
     if (!themedButton || FAILED(DrawThemeText(app.buttonTheme, dc, BP_PUSHBUTTON, state,
                                               text, -1, format, 0, &textRect))) {
         SetTextColor(dc, GetSysColor(disabled ? COLOR_GRAYTEXT : COLOR_BTNTEXT));
@@ -1401,7 +1427,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         return DefWindowProcW(hwnd, message, wParam, lParam);
     case WM_DRAWITEM: {
         const auto* item = reinterpret_cast<const DRAWITEMSTRUCT*>(lParam);
-        if (app->options.advanced && item && item->CtlType == ODT_BUTTON) {
+        if (PaintCustomView(*app) && item && item->CtlType == ODT_BUTTON) {
             PaintCommand(*app, *item);
             return TRUE;
         }
@@ -1422,13 +1448,13 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         }
         break;
     case WM_PRINTCLIENT:
-        if (app->options.advanced) {
+        if (PaintCustomView(*app)) {
             const HDC dc = reinterpret_cast<HDC>(wParam);
             RECT client, clip;
             GetClientRect(hwnd, &client);
             if (GetClipBox(dc, &clip) > NULLREGION && IntersectRect(&clip, &clip, &client)) {
                 if (lParam & PRF_CHILDREN) {
-                    PaintExpandedView(*app, dc, client, clip);
+                    PaintMainView(*app, dc, client, clip);
                 } else {
                     PaintBackgroundRegion(*app, dc, client, clip);
                 }
@@ -1438,14 +1464,14 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         break;
     case WM_ERASEBKGND:
         // The buffered paint supplies the entire exposed area in one pass.
-        if (app->options.advanced) return TRUE;
+        if (PaintCustomView(*app)) return TRUE;
         break;
     case WM_PAINT: {
         PAINTSTRUCT paint;
         HDC dc = BeginPaint(hwnd, &paint);
         RECT client;
         GetClientRect(hwnd, &client);
-        if (app->options.advanced) PaintExpandedView(*app, dc, client, paint.rcPaint);
+        if (PaintCustomView(*app)) PaintMainView(*app, dc, client, paint.rcPaint);
         EndPaint(hwnd, &paint);
         return 0;
     }

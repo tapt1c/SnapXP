@@ -118,6 +118,7 @@ const Translation Strings[] = {
     {L"Запускать с Windows без окна", L"Start with Windows in the background"},
     {L"Закрывать окно в трей", L"Close window to the notification area"},
     {L"Отмена", L"Cancel"},
+    {L"Оформление Office 2003", L"Office 2003 style"},
     {L"Язык интерфейса:", L"Interface language:"},
 };
 

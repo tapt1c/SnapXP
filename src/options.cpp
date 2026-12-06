@@ -1,3 +1,5 @@
+#include "office_style.h"
+
 #include "options.h"
 #include "resource.h"
 
@@ -6,6 +8,7 @@
 #include <cwchar>
 #include <shlobj.h>
 #include <shellapi.h>
+#include <uxtheme.h>
 
 namespace {
 constexpr wchar_t RegistryPath[] = L"Software\\SnapXP";
@@ -48,6 +51,7 @@ struct DialogState {
     HWND owner;
     int hotkeyId;
     HICON appIcon;
+    bool officePreview;
 };
 
 bool IsDirectory(const wchar_t* path) {
@@ -79,7 +83,7 @@ const SettingsPage Pages[] = {
                 IDC_POINTER, IDC_CLEARTYPE, IDC_NATIVE_SHADOW}},
     {L"Оформление", {IDC_CANVAS_LABEL, IDC_CANVAS_WIDTH, IDC_CANVAS_BY, IDC_CANVAS_HEIGHT,
                      IDC_CROP, IDC_CENTER, IDC_FRAME_LABEL, IDC_TITLE_STATE}},
-    {L"Программа", {IDC_LANGUAGE_LABEL, IDC_LANGUAGE, IDC_STARTUP, IDC_CLOSE_TO_TRAY, IDC_ABOUT}}
+    {L"Программа", {IDC_LANGUAGE_LABEL, IDC_LANGUAGE, IDC_STARTUP, IDC_CLOSE_TO_TRAY, IDC_OFFICE_STYLE, IDC_ABOUT}}
 };
 
 void ShowPage(HWND dialog, int page) {
@@ -125,6 +129,7 @@ bool Apply(HWND dialog, DialogState& state) {
     next.canvasHeight = GetDlgItemInt(dialog, IDC_CANVAS_HEIGHT, nullptr, FALSE);
     next.delay = GetDlgItemInt(dialog, IDC_DELAY, nullptr, FALSE);
     next.pointer = OptionChecked(dialog, IDC_POINTER);
+    next.officeStyle = OptionChecked(dialog, IDC_OFFICE_STYLE);
     next.closeToTray = OptionChecked(dialog, IDC_CLOSE_TO_TRAY);
     next.language = SendDlgItemMessageW(dialog, IDC_LANGUAGE, CB_GETCURSEL, 0, 0) == 1
         ? Language::English : Language::Russian;
@@ -213,6 +218,7 @@ INT_PTR CALLBACK OptionsProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lP
             SetDlgItemInt(dialog, fields[i], values[i], FALSE);
         }
         SetOptionCheck(dialog, IDC_POINTER, options.pointer);
+        SetOptionCheck(dialog, IDC_OFFICE_STYLE, options.officeStyle);
         SetOptionCheck(dialog, IDC_CLOSE_TO_TRAY, options.closeToTray);
         SetOptionCheck(dialog, IDC_STARTUP, StartupEnabled());
         SetOptionCheck(dialog, IDC_CLEARTYPE, options.standardSmoothing);
@@ -227,6 +233,41 @@ INT_PTR CALLBACK OptionsProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lP
         ShowPage(dialog, OutputPage);
         return TRUE;
     }
+    auto* state = reinterpret_cast<DialogState*>(GetWindowLongPtrW(dialog, DWLP_USER));
+    if (state && state->officePreview) {
+        const COLORREF accent = GetSysColor(COLOR_ACTIVECAPTION);
+        const COLORREF face = GetSysColor(COLOR_BTNFACE);
+        const COLORREF background = Blend(face, GetSysColor(COLOR_WINDOW), 62);
+        if (message == WM_ERASEBKGND) {
+            RECT client;
+            GetClientRect(dialog, &client);
+            RECT units = {0, 0, 87, 130};
+            MapDialogRect(dialog, &units);
+            Win32xx::CDC surface(reinterpret_cast<HDC>(wParam));
+            surface.SolidFill(background, client);
+            const RECT nav = {0, 0, units.right, units.bottom};
+            DrawOfficeBand(surface, nav, accent);
+            const RECT footer = {0, units.bottom, client.right, client.bottom};
+            DrawOfficeBand(surface, footer, accent);
+            const RECT border = {0, units.bottom - 1, client.right, units.bottom};
+            surface.SolidFill(Blend(face, accent, 45), border);
+            return TRUE;
+        }
+        if (message == WM_CTLCOLORSTATIC || message == WM_CTLCOLORBTN) {
+            const HDC dc = reinterpret_cast<HDC>(wParam);
+            SetBkColor(dc, background);
+            SetDCBrushColor(dc, background);
+            return reinterpret_cast<INT_PTR>(GetStockObject(DC_BRUSH));
+        }
+    }
+    const bool officeClicked = message == WM_COMMAND && LOWORD(wParam) == IDC_OFFICE_STYLE;
+    if (state && (officeClicked || message == WM_THEMECHANGED ||
+                  message == WM_SYSCOLORCHANGE || message == WM_SETTINGCHANGE)) {
+        state->officePreview = OptionChecked(dialog, IDC_OFFICE_STYLE) &&
+                               IsThemeActive() && !HighContrastEnabled();
+        RedrawWindow(dialog, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+        if (officeClicked) return TRUE;
+    }
     if (message == WM_COMMAND) {
         switch (LOWORD(wParam)) {
         case IDC_CATEGORY:
@@ -240,7 +281,7 @@ INT_PTR CALLBACK OptionsProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lP
         case IDC_ABOUT: {
             const auto* state = reinterpret_cast<const DialogState*>(GetWindowLongPtrW(dialog, DWLP_USER));
             // Older ShellAbout implementations can modify their input strings.
-            wchar_t name[] = L"SnapXP 1.1.0";
+            wchar_t name[] = L"SnapXP 1.1.1";
             wchar_t description[192];
             lstrcpynW(description, Tr(L"Автор идеи - Даниэль Мысливец\nСоздание снимков разных частей экрана"),
                       ARRAYSIZE(description));
@@ -271,7 +312,8 @@ bool RegisterCaptureKey(HWND owner, int id, UINT key) {
 }
 
 bool EditOptions(HWND owner, HINSTANCE instance, Options& options, int hotkeyId, HICON appIcon) {
-    DialogState state = {options, owner, hotkeyId, appIcon};
+    DialogState state = {options, owner, hotkeyId, appIcon,
+                         options.officeStyle && IsThemeActive() && !HighContrastEnabled()};
     if (DialogBoxParamW(instance, MAKEINTRESOURCEW(IDD_OPTIONS), owner, OptionsProc,
                         reinterpret_cast<LPARAM>(&state)) != IDOK) return false;
     options = state.options;
@@ -295,7 +337,7 @@ Options LoadOptions() {
     if (size == offsetof(Options, closeToTray)) options.closeToTray = TRUE;
     if (size <= offsetof(Options, language)) options.language = Language::Russian;
     if (read != ERROR_SUCCESS || (size != sizeof(options) && size != offsetof(Options, closeToTray) &&
-        size != offsetof(Options, language)) ||
+        size != offsetof(Options, language) && size != offsetof(Options, officeStyle)) ||
         type != REG_BINARY ||
         options.output > ClipboardOutput || options.titleState > 2 || options.width > 8192 || options.height > 8192 ||
         options.canvasWidth > 8192 || options.canvasHeight > 8192 || options.delay > 30) return {};
