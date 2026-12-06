@@ -237,20 +237,16 @@ INT_PTR CALLBACK OptionsProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lP
     if (state && state->officePreview) {
         const COLORREF accent = GetSysColor(COLOR_ACTIVECAPTION);
         const COLORREF face = GetSysColor(COLOR_BTNFACE);
-        const COLORREF background = Blend(face, GetSysColor(COLOR_WINDOW), 62);
+        const COLORREF background = Blend(face, GetSysColor(COLOR_WINDOW), 76);
         if (message == WM_ERASEBKGND) {
             RECT client;
             GetClientRect(dialog, &client);
-            RECT units = {0, 0, 87, 130};
+            RECT units = {7, 0, 7, 130};
             MapDialogRect(dialog, &units);
             Win32xx::CDC surface(reinterpret_cast<HDC>(wParam));
             surface.SolidFill(background, client);
-            const RECT nav = {0, 0, units.right, units.bottom};
-            DrawOfficeBand(surface, nav, accent);
-            const RECT footer = {0, units.bottom, client.right, client.bottom};
-            DrawOfficeBand(surface, footer, accent);
-            const RECT border = {0, units.bottom - 1, client.right, units.bottom};
-            surface.SolidFill(Blend(face, accent, 45), border);
+            const RECT border = {units.left, units.bottom, client.right - units.right, units.bottom + 1};
+            surface.SolidFill(Blend(face, accent, 25), border);
             return TRUE;
         }
         if (message == WM_CTLCOLORSTATIC || message == WM_CTLCOLORBTN) {
@@ -281,7 +277,7 @@ INT_PTR CALLBACK OptionsProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lP
         case IDC_ABOUT: {
             const auto* state = reinterpret_cast<const DialogState*>(GetWindowLongPtrW(dialog, DWLP_USER));
             // Older ShellAbout implementations can modify their input strings.
-            wchar_t name[] = L"SnapXP 1.1.1";
+            wchar_t name[] = L"SnapXP 1.1.2";
             wchar_t description[192];
             lstrcpynW(description, Tr(L"Автор идеи - Даниэль Мысливец\nСоздание снимков разных частей экрана"),
                       ARRAYSIZE(description));

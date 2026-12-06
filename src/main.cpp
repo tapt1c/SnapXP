@@ -34,7 +34,7 @@ constexpr UINT TrayIconId = 1;
 constexpr int CompactWidth = 514;
 constexpr int CompactHeight = 99;
 constexpr int ToolbarHeight = 38;
-constexpr int CompactToolbarHeight = 35;
+constexpr int CompactToolbarHeight = 37;
 constexpr int ToolbarSeparatorX = 307;
 constexpr wchar_t CommandHover[] = L"SnapXP.CommandHover";
 
@@ -845,7 +845,7 @@ void Layout(App& app, const RECT& client) {
         MoveWindow(GetDlgItem(app.main, QuickDelay), 224, 8, 106, 130, TRUE);
         MoveWindow(GetDlgItem(app.main, OpenFolder), 335, 7, 83, 24, TRUE);
         MoveWindow(GetDlgItem(app.main, More), 423, 7, 72, 24, TRUE);
-        MoveWindow(GetDlgItem(app.main, Status), 8, 38, client.right - 16, 19, TRUE);
+        MoveWindow(GetDlgItem(app.main, Status), 8, 41, client.right - 16, 19, TRUE);
     }
 }
 
@@ -1067,6 +1067,10 @@ Gdiplus::Color PreviewTile(int baseColor, int tintColor, int tintPercent) {
                           mix(GetBValue(base), GetBValue(tint)));
 }
 
+COLORREF CompactStatusColor() {
+    return Blend(GetSysColor(COLOR_BTNFACE), GetSysColor(COLOR_WINDOW), 58);
+}
+
 void DrawBackdrop(App& app, HDC dc, const RECT& client) {
     FillRect(dc, &client, GetSysColorBrush(app.options.advanced ? COLOR_WINDOW : COLOR_BTNFACE));
 
@@ -1076,8 +1080,14 @@ void DrawBackdrop(App& app, HDC dc, const RECT& client) {
     if (UseOfficeStyle(app)) {
         const COLORREF face = GetSysColor(COLOR_BTNFACE);
         Win32xx::CDC surface(dc);
-        DrawOfficeBand(surface, toolbar, app.sidebarStart);
-        surface.SolidFill(Blend(face, app.sidebarStart, 55), divider);
+        if (app.options.advanced) {
+            DrawOfficeBand(surface, toolbar, app.sidebarStart);
+        } else {
+            surface.SolidFill(CompactStatusColor(), client);
+            surface.GradientFill(Blend(face, GetSysColor(COLOR_WINDOW), 80),
+                                 Blend(face, app.sidebarStart, 15), toolbar, TRUE);
+        }
+        surface.SolidFill(Blend(face, app.sidebarStart, app.options.advanced ? 55 : 30), divider);
         if (app.options.advanced) {
             const RECT separator = {ToolbarSeparatorX, 9, ToolbarSeparatorX + 1, toolbarHeight - 9};
             surface.SolidFill(Blend(face, app.sidebarStart, 48), separator);
@@ -1229,13 +1239,20 @@ void PaintCommand(App& app, const DRAWITEMSTRUCT& item) {
                       PBS_HOT : focused ? PBS_DEFAULTED : PBS_NORMAL;
     RECT textRect = button;
     const bool officeButton = original && UseOfficeStyle(app) && IsToolbarCommand(app.options.advanced, item.CtlID);
-    if (officeButton && !disabled && (pressed || GetPropW(item.hwndItem, CommandHover))) {
+    const bool compactOffice = officeButton && !app.options.advanced;
+    const bool highlighted = !disabled && (pressed || GetPropW(item.hwndItem, CommandHover));
+    if (officeButton && (highlighted || compactOffice)) {
         Win32xx::CDC surface(dc);
         RECT inside = button;
         InflateRect(&inside, -1, -1);
-        surface.SolidFill(Blend(GetSysColor(COLOR_BTNFACE), app.sidebarStart, 75), button);
-        surface.GradientFill(pressed ? RGB(255, 207, 123) : RGB(255, 247, 215),
-                             RGB(255, 222, 155), inside, TRUE);
+        const COLORREF face = GetSysColor(COLOR_BTNFACE);
+        surface.SolidFill(Blend(face, app.sidebarStart, highlighted ? 75 : 32), button);
+        if (highlighted) {
+            surface.GradientFill(pressed ? RGB(255, 207, 123) : RGB(255, 247, 215),
+                                 RGB(255, 222, 155), inside, TRUE);
+        } else {
+            surface.GradientFill(GetSysColor(COLOR_WINDOW), Blend(face, app.sidebarStart, 9), inside, TRUE);
+        }
     }
     const bool themedButton = !officeButton && app.buttonTheme &&
         SUCCEEDED(DrawThemeBackground(app.buttonTheme, dc, BP_PUSHBUTTON, state, &button, nullptr));
@@ -1246,11 +1263,23 @@ void PaintCommand(App& app, const DRAWITEMSTRUCT& item) {
         if (pressed) OffsetRect(&textRect, 1, 1);
     }
     InflateRect(&textRect, officeButton ? -4 : -5, -2);
+    wchar_t text[64];
+    GetWindowTextW(item.hwndItem, text, ARRAYSIZE(text));
+    const HGDIOBJ oldFont = SelectObject(dc, app.font);
+    SIZE labelSize = {};
+    if (compactOffice) GetTextExtentPoint32W(dc, text, lstrlenW(text), &labelSize);
     bool hasIcon = false;
     if (item.CtlID == More && app.menuArrow) {
         int arrowWidth, arrowHeight;
         if (ImageList_GetIconSize(app.menuArrow, &arrowWidth, &arrowHeight)) {
-            ImageList_Draw(app.menuArrow, 0, dc, textRect.right - arrowWidth - 3,
+            if (compactOffice) {
+                const LONG contentWidth = std::min(textRect.right - textRect.left,
+                                                   labelSize.cx + arrowWidth + 4);
+                const LONG center = (textRect.left + textRect.right) / 2;
+                textRect.left = center - contentWidth / 2;
+                textRect.right = textRect.left + contentWidth;
+            }
+            ImageList_Draw(app.menuArrow, 0, dc, textRect.right - arrowWidth - (compactOffice ? 0 : 3),
                            button.top + (height - arrowHeight) / 2, ILD_TRANSPARENT);
             textRect.right -= arrowWidth + 4;
         }
@@ -1259,6 +1288,10 @@ void PaintCommand(App& app, const DRAWITEMSTRUCT& item) {
         if (CommandButtons[i] != static_cast<int>(item.CtlID) || !app.buttonImages[i]) continue;
         int iconWidth, iconHeight;
         if (ImageList_GetIconSize(app.buttonImages[i], &iconWidth, &iconHeight)) {
+            if (compactOffice) {
+                const LONG leftover = textRect.right - textRect.left - iconWidth - 4 - labelSize.cx;
+                textRect.left += std::max(0L, leftover / 2);
+            }
             ImageList_Draw(app.buttonImages[i], 0, dc, textRect.left,
                            button.top + (height - iconHeight) / 2,
                            disabled ? ILD_BLEND50 : ILD_TRANSPARENT);
@@ -1267,9 +1300,6 @@ void PaintCommand(App& app, const DRAWITEMSTRUCT& item) {
         }
         break;
     }
-    wchar_t text[64];
-    GetWindowTextW(item.hwndItem, text, ARRAYSIZE(text));
-    const HGDIOBJ oldFont = SelectObject(dc, app.font);
     SetBkMode(dc, TRANSPARENT);
     const DWORD format = (officeButton && hasIcon ? DT_LEFT : DT_CENTER) | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
     if (!themedButton || FAILED(DrawThemeText(app.buttonTheme, dc, BP_PUSHBUTTON, state,
@@ -1435,6 +1465,13 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
     }
     case WM_CTLCOLORBTN:
     case WM_CTLCOLORSTATIC:
+        if (!app->options.advanced && UseOfficeStyle(*app) &&
+            GetDlgCtrlID(reinterpret_cast<HWND>(lParam)) == Status) {
+            const HDC dc = reinterpret_cast<HDC>(wParam);
+            SetBkColor(dc, CompactStatusColor());
+            SetDCBrushColor(dc, CompactStatusColor());
+            return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
+        }
         if (app->options.advanced) {
             const int id = GetDlgCtrlID(reinterpret_cast<HWND>(lParam));
             if (id == Instructions || id == DelayLabel || id == PaddingLabel ||

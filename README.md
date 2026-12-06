@@ -2,7 +2,7 @@
 
 Утилита для снимков окон, элементов Win32 и областей экрана. Целевая система — Windows XP SP3 x86.
 
-[Скачать SnapXP 1.1.1 для Windows XP SP3 x86](https://raw.githubusercontent.com/tapt1c/SnapXP/refs/heads/downloads-v1.1.1/SnapXP.exe) · [Релиз на GitHub](https://github.com/tapt1c/SnapXP/releases/tag/v1.1.1)
+[Скачать SnapXP 1.1.2 для Windows XP SP3 x86](https://raw.githubusercontent.com/tapt1c/SnapXP/refs/heads/downloads-v1.1.2/SnapXP.exe) · [Релиз на GitHub](https://github.com/tapt1c/SnapXP/releases/tag/v1.1.2)
 
 ## Как сделать снимок
 
