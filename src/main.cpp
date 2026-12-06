@@ -1,3 +1,5 @@
+#include <wxx_wincore.h>
+
 #include "capture.h"
 #include "options.h"
 #include "resource.h"
@@ -32,6 +34,11 @@ constexpr UINT TrayIconId = 1;
 constexpr int CompactWidth = 514;
 constexpr int CompactHeight = 99;
 constexpr int ToolbarHeight = 46;
+constexpr wchar_t CommandHover[] = L"SnapXP.CommandHover";
+
+bool IsToolbarCommand(UINT id) {
+    return id == OpenFolder || id == Save || id == Copy || id == Settings || id == SwitchView;
+}
 constexpr int SidebarWidth = 286;
 constexpr int AdvancedHeight = 559;
 constexpr int AdvancedMinHeight = 549;
@@ -60,7 +67,6 @@ struct App {
     HFONT headingFont = nullptr;
     HFONT groupHeadingFont = nullptr;
     HTHEME explorerTheme = nullptr;
-    HTHEME toolbarTheme = nullptr;
     HTHEME buttonTheme = nullptr;
     bool highContrast = false;
     bool themed = false;
@@ -677,7 +683,21 @@ LRESULT CALLBACK CommandButtonProc(HWND button, UINT message, WPARAM wParam, LPA
     if (message == WM_ERASEBKGND && (GetWindowLongW(button, GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW) {
         return TRUE;
     }
-    if (message == WM_NCDESTROY) RemoveWindowSubclass(button, CommandButtonProc, subclass);
+    if (message == WM_MOUSEMOVE && IsToolbarCommand(GetDlgCtrlID(button)) &&
+        (GetWindowLongW(button, GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW &&
+        !GetPropW(button, CommandHover)) {
+        TRACKMOUSEEVENT tracking = {sizeof(tracking), TME_LEAVE, button, 0};
+        if (TrackMouseEvent(&tracking) && SetPropW(button, CommandHover, button)) {
+            InvalidateRect(button, nullptr, FALSE);
+        }
+    }
+    if (message == WM_MOUSELEAVE && RemovePropW(button, CommandHover)) {
+        InvalidateRect(button, nullptr, FALSE);
+    }
+    if (message == WM_NCDESTROY) {
+        RemovePropW(button, CommandHover);
+        RemoveWindowSubclass(button, CommandButtonProc, subclass);
+    }
     return DefSubclassProc(button, message, wParam, lParam);
 }
 
@@ -959,11 +979,9 @@ void DiscardBackdrop(App& app) {
 void ResetViewTheme(App& app) {
     DiscardBackdrop(app);
     if (app.explorerTheme) CloseThemeData(app.explorerTheme);
-    if (app.toolbarTheme) CloseThemeData(app.toolbarTheme);
     if (app.buttonTheme) CloseThemeData(app.buttonTheme);
     app.buttonTheme = nullptr;
     app.explorerTheme = nullptr;
-    app.toolbarTheme = nullptr;
     HIGHCONTRASTW contrast = {};
     contrast.cbSize = sizeof(contrast);
     app.highContrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
@@ -975,7 +993,6 @@ void ResetViewTheme(App& app) {
     app.sidebarEnd = GetSysColor(COLOR_GRADIENTACTIVECAPTION);
     if (app.themed) {
         app.explorerTheme = OpenThemeData(app.main, L"ExplorerBar");
-        app.toolbarTheme = OpenThemeData(app.main, L"Rebar");
         app.buttonTheme = OpenThemeData(app.main, L"Button");
         if (HTHEME frame = OpenThemeData(app.main, L"Window")) {
             COLORREF shade;
@@ -1042,9 +1059,19 @@ void DrawBackdrop(App& app, HDC dc, const RECT& client) {
     FillRect(dc, &client, GetSysColorBrush(COLOR_WINDOW));
 
     const RECT toolbar = {0, 0, client.right, ToolbarHeight};
-    ThemeSurface(app.toolbarTheme, dc, RP_BACKGROUND, toolbar, COLOR_BTNFACE);
     const RECT divider = {0, ToolbarHeight - 1, client.right, ToolbarHeight};
-    FillRect(dc, &divider, GetSysColorBrush(COLOR_3DSHADOW));
+    if (app.themed) {
+        const COLORREF face = GetSysColor(COLOR_BTNFACE);
+        Win32xx::CDC surface(dc);
+        surface.GradientFill(Blend(face, GetSysColor(COLOR_WINDOW), 75),
+                             Blend(face, app.sidebarStart, 30), toolbar, TRUE);
+        surface.SolidFill(Blend(face, app.sidebarStart, 55), divider);
+        const RECT separator = {352, 11, 353, ToolbarHeight - 11};
+        surface.SolidFill(Blend(face, app.sidebarStart, 48), separator);
+    } else {
+        FillRect(dc, &toolbar, GetSysColorBrush(COLOR_BTNFACE));
+        FillRect(dc, &divider, GetSysColorBrush(COLOR_3DSHADOW));
+    }
 
     const RECT sidebar = {0, ToolbarHeight, SidebarWidth, client.bottom};
     FillRect(dc, &sidebar, GetSysColorBrush(COLOR_BTNFACE));
@@ -1185,9 +1212,18 @@ void PaintCommand(App& app, const DRAWITEMSTRUCT& item) {
     const int state = disabled ? PBS_DISABLED : pressed ? PBS_PRESSED : (item.itemState & ODS_HOTLIGHT) ?
                       PBS_HOT : focused ? PBS_DEFAULTED : PBS_NORMAL;
     RECT textRect = button;
-    const bool themedButton = app.buttonTheme &&
+    const bool officeButton = original && app.themed && IsToolbarCommand(item.CtlID);
+    if (officeButton && !disabled && (pressed || GetPropW(item.hwndItem, CommandHover))) {
+        Win32xx::CDC surface(dc);
+        RECT inside = button;
+        InflateRect(&inside, -1, -1);
+        surface.SolidFill(Blend(GetSysColor(COLOR_BTNFACE), app.sidebarStart, 75), button);
+        surface.GradientFill(pressed ? RGB(255, 207, 123) : RGB(255, 247, 215),
+                             RGB(255, 222, 155), inside, TRUE);
+    }
+    const bool themedButton = !officeButton && app.buttonTheme &&
         SUCCEEDED(DrawThemeBackground(app.buttonTheme, dc, BP_PUSHBUTTON, state, &button, nullptr));
-    if (!themedButton) {
+    if (!officeButton && !themedButton) {
         RECT border = button;
         DrawFrameControl(dc, &border, DFC_BUTTON, DFCS_BUTTONPUSH | (disabled ? DFCS_INACTIVE : 0) |
                         (pressed ? DFCS_PUSHED : 0));
@@ -1424,11 +1460,9 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         if (app->groupBrush) DeleteObject(app->groupBrush);
         app->groupBrush = nullptr;
         if (app->explorerTheme) CloseThemeData(app->explorerTheme);
-        if (app->toolbarTheme) CloseThemeData(app->toolbarTheme);
         if (app->buttonTheme) CloseThemeData(app->buttonTheme);
         app->buttonTheme = nullptr;
         app->explorerTheme = nullptr;
-        app->toolbarTheme = nullptr;
         HideTray(*app);
         RestoreWindow(*app);
         SaveOptions(app->options);
@@ -1562,7 +1596,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int show) {
         if (singleInstance) CloseHandle(singleInstance);
         return 1;
     }
-    const int result = Run(instance, show, background);
+    int result;
+    {
+        Win32xx::CWinApp framework;
+        result = Run(instance, show, background);
+    }
     if (singleInstance) CloseHandle(singleInstance);
     Gdiplus::GdiplusShutdown(token);
     if (SUCCEEDED(com)) CoUninitialize();
