@@ -77,7 +77,7 @@ struct SettingsPage {
 const SettingsPage Pages[] = {
     {L"Сохранение", {IDC_OUTPUT_LABEL, IDC_OUTPUT, IDC_FOLDER, IDC_BROWSE, IDC_VARIANTS,
                     IDC_FRAME_FIRST, IDC_FRAME_FIRST + 1, IDC_FRAME_FIRST + 2,
-                    IDC_FRAME_FIRST + 3, IDC_FRAME_FIRST + 4}},
+                    IDC_FRAME_FIRST + 3, IDC_FRAME_FIRST + 4, IDC_COPY_AFTER_CAPTURE}},
     {L"Захват", {IDC_WINDOW_SIZE_LABEL, IDC_WIDTH, IDC_WINDOW_SIZE_BY, IDC_HEIGHT,
                 IDC_WINDOW_SIZE_HINT, IDC_DELAY_LABEL, IDC_DELAY, IDC_HOTKEY_LABEL, IDC_HOTKEY,
                 IDC_POINTER, IDC_CLEARTYPE, IDC_NATIVE_SHADOW}},
@@ -102,6 +102,8 @@ void ShowPage(HWND dialog, int page) {
 
 void UpdateOutputControls(HWND dialog) {
     const bool disk = SendDlgItemMessageW(dialog, IDC_OUTPUT, CB_GETCURSEL, 0, 0) == DiskOutput;
+    EnableWindow(GetDlgItem(dialog, IDC_COPY_AFTER_CAPTURE),
+                 SendDlgItemMessageW(dialog, IDC_OUTPUT, CB_GETCURSEL, 0, 0) != ClipboardOutput);
     EnableWindow(GetDlgItem(dialog, IDC_FOLDER), disk);
     EnableWindow(GetDlgItem(dialog, IDC_BROWSE), disk);
     for (int i = 0; i <= MaskFrame; ++i) EnableWindow(GetDlgItem(dialog, IDC_FRAME_FIRST + i), disk);
@@ -129,6 +131,7 @@ bool Apply(HWND dialog, DialogState& state) {
     next.canvasHeight = GetDlgItemInt(dialog, IDC_CANVAS_HEIGHT, nullptr, FALSE);
     next.delay = GetDlgItemInt(dialog, IDC_DELAY, nullptr, FALSE);
     next.pointer = OptionChecked(dialog, IDC_POINTER);
+    next.copyAfterCapture = OptionChecked(dialog, IDC_COPY_AFTER_CAPTURE);
     next.officeStyle = OptionChecked(dialog, IDC_OFFICE_STYLE);
     next.closeToTray = OptionChecked(dialog, IDC_CLOSE_TO_TRAY);
     next.language = SendDlgItemMessageW(dialog, IDC_LANGUAGE, CB_GETCURSEL, 0, 0) == 1
@@ -218,6 +221,7 @@ INT_PTR CALLBACK OptionsProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lP
             SetDlgItemInt(dialog, fields[i], values[i], FALSE);
         }
         SetOptionCheck(dialog, IDC_POINTER, options.pointer);
+        SetOptionCheck(dialog, IDC_COPY_AFTER_CAPTURE, options.copyAfterCapture);
         SetOptionCheck(dialog, IDC_OFFICE_STYLE, options.officeStyle);
         SetOptionCheck(dialog, IDC_CLOSE_TO_TRAY, options.closeToTray);
         SetOptionCheck(dialog, IDC_STARTUP, StartupEnabled());
@@ -277,7 +281,7 @@ INT_PTR CALLBACK OptionsProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lP
         case IDC_ABOUT: {
             const auto* state = reinterpret_cast<const DialogState*>(GetWindowLongPtrW(dialog, DWLP_USER));
             // Older ShellAbout implementations can modify their input strings.
-            wchar_t name[] = L"SnapXP 1.1.2";
+            wchar_t name[] = L"SnapXP 1.1.3";
             wchar_t description[192];
             lstrcpynW(description, Tr(L"Автор идеи - Даниэль Мысливец\nСоздание снимков разных частей экрана"),
                       ARRAYSIZE(description));
@@ -333,7 +337,8 @@ Options LoadOptions() {
     if (size == offsetof(Options, closeToTray)) options.closeToTray = TRUE;
     if (size <= offsetof(Options, language)) options.language = Language::Russian;
     if (read != ERROR_SUCCESS || (size != sizeof(options) && size != offsetof(Options, closeToTray) &&
-        size != offsetof(Options, language) && size != offsetof(Options, officeStyle)) ||
+        size != offsetof(Options, language) && size != offsetof(Options, officeStyle) &&
+        size != offsetof(Options, copyAfterCapture)) ||
         type != REG_BINARY ||
         options.output > ClipboardOutput || options.titleState > 2 || options.width > 8192 || options.height > 8192 ||
         options.canvasWidth > 8192 || options.canvasHeight > 8192 || options.delay > 30) return {};

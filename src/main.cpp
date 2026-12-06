@@ -65,6 +65,7 @@ struct App {
     HWND main = nullptr;
     HWND picker = nullptr;
     HWND outline = nullptr;
+    HWND selectionHint = nullptr;
     HWND target = nullptr;
     HFONT font = nullptr;
     HFONT headingFont = nullptr;
@@ -208,7 +209,7 @@ bool IsTaskbar(HWND window) {
 }
 
 bool IsCaptureWindow(App& app, HWND window) {
-    if (!window || window == app.main || window == app.picker || window == app.outline ||
+    if (!window || window == app.main || window == app.picker || window == app.outline || window == app.selectionHint ||
         window == GetShellWindow() || window == GetDesktopWindow() ||
         !IsWindowVisible(window) || IsIconic(window)) return false;
     const LONG style = GetWindowLongW(window, GWL_EXSTYLE);
@@ -514,14 +515,48 @@ void FinishCapture(App& app) {
     }
     app.source = std::move(captured);
     RefreshImage(app);
+    const bool copy = app.options.copyAfterCapture || app.options.output == ClipboardOutput;
+    const bool copied = copy && app.image && CopyImage(app.main, *app.image);
+    const wchar_t* clipboardStatus = copied ? Tr(L"Снимок скопирован.") : Tr(L"Буфер обмена недоступен.");
     if (app.options.output == DiskOutput) {
-        StatusText(app, ExportVariants(app) ? Tr(L"PNG сохранён в выбранную папку.") : Tr(L"Не все PNG удалось сохранить."));
-    } else if (app.options.output == ClipboardOutput && app.image) {
-        StatusText(app, CopyImage(app.main, *app.image) ? Tr(L"Снимок скопирован.") : Tr(L"Буфер обмена недоступен."));
+        std::wstring status = ExportVariants(app) ? Tr(L"PNG сохранён в выбранную папку.")
+                                                  : Tr(L"Не все PNG удалось сохранить.");
+        if (copy) {
+            status += L" ";
+            status += clipboardStatus;
+        }
+        StatusText(app, status.c_str());
+    } else if (copy) {
+        StatusText(app, clipboardStatus);
     }
 }
 
+void ShowSelectionHint(App& app) {
+    if (!app.selectionHint) return;
+    const wchar_t* text = app.mode == Area ? Tr(L"Протяните рамку мышью. Esc — отмена.") :
+                          app.mode == Element ? Tr(L"Щёлкните по элементу. Esc — отмена.") :
+                                                Tr(L"Щёлкните по окну. Esc — отмена.");
+    SetWindowTextW(app.selectionHint, text);
+    POINT cursor = {};
+    GetCursorPos(&cursor);
+    MONITORINFO monitor = {};
+    monitor.cbSize = sizeof(monitor);
+    const RECT work = GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &monitor)
+        ? monitor.rcWork : VirtualScreen();
+    SIZE size = {360, 20};
+    if (HDC dc = GetDC(app.selectionHint)) {
+        const HGDIOBJ font = SelectObject(dc, app.font);
+        GetTextExtentPoint32W(dc, text, lstrlenW(text), &size);
+        SelectObject(dc, font);
+        ReleaseDC(app.selectionHint, dc);
+    }
+    const int width = std::min(work.right - work.left, size.cx + 28);
+    SetWindowPos(app.selectionHint, HWND_TOPMOST, work.left + (work.right - work.left - width) / 2,
+                 work.top + 16, width, size.cy + 16, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
 void EndSelection(App& app, bool accepted) {
+    ShowWindow(app.selectionHint, SW_HIDE);
     ShowWindow(app.outline, SW_HIDE);
     ShowWindow(app.picker, SW_HIDE);
     if (!accepted || IsRectEmpty(&app.bounds)) {
@@ -581,6 +616,7 @@ void BeginSelection(App& app, HWND activeWindow = nullptr) {
     SetForegroundWindow(app.picker);
     ShowWindow(app.main, SW_HIDE);
     SetCapture(app.picker);
+    ShowSelectionHint(app);
     POINT point;
     if (GetCursorPos(&point)) UpdateSelection(app, point);
 }
@@ -600,6 +636,7 @@ LRESULT CALLBACK PickerProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         POINT point = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
         ClientToScreen(hwnd, &point);
         if (message == WM_LBUTTONDOWN && app->mode == Area) {
+            ShowWindow(app->selectionHint, SW_HIDE);
             app->dragging = true;
             app->anchor = point;
         }
@@ -612,6 +649,9 @@ LRESULT CALLBACK PickerProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
                     if (!IsTaskbar(root)) SetForegroundWindow(root);
                 }
                 EndSelection(*app, true);
+            } else if (app->mode == Area) {
+                app->dragging = false;
+                ShowSelectionHint(*app);
             }
         }
         return 0;
@@ -1589,6 +1629,13 @@ int Run(HINSTANCE instance, int show, bool background) {
             SetLayeredWindowAttributes(app.picker, 0, 1, LWA_ALPHA) &&
             SetLayeredWindowAttributes(app.outline, 0, 255, LWA_ALPHA)) {
             app.font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+            app.selectionHint = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                                               L"STATIC", nullptr,
+                                               WS_POPUP | WS_BORDER | SS_CENTER | SS_CENTERIMAGE,
+                                               0, 0, 0, 0, app.picker, nullptr, instance, nullptr);
+            if (app.selectionHint) {
+                SendMessageW(app.selectionHint, WM_SETFONT, reinterpret_cast<WPARAM>(app.font), FALSE);
+            }
             app.headingFont = CreateFontW(-14, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                            0, 0, DEFAULT_QUALITY, DEFAULT_PITCH, L"Tahoma");
             app.groupHeadingFont = CreateFontW(-12, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
@@ -1614,6 +1661,7 @@ int Run(HINSTANCE instance, int show, bool background) {
         }
     }
     if (IsWindow(app.main)) DestroyWindow(app.main);
+    if (app.selectionHint) DestroyWindow(app.selectionHint);
     if (app.outline) DestroyWindow(app.outline);
     if (app.picker) DestroyWindow(app.picker);
     UnregisterClassW(OutlineClass, instance);

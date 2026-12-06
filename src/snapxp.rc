@@ -18,12 +18,13 @@ BEGIN
     COMBOBOX IDC_OUTPUT, 170, 16, 119, 62, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     EDITTEXT IDC_FOLDER, 101, 36, 132, 14, ES_AUTOHSCROLL
     PUSHBUTTON "Обзор…", IDC_BROWSE, 239, 36, 50, 14
-    LTEXT "Варианты PNG:", IDC_VARIANTS, 101, 59, 173, 10
-    AUTOCHECKBOX "Как в предпросмотре", IDC_FRAME_FIRST, 101, 74, 94, 11
-    AUTOCHECKBOX "Светлый фон", IDC_FRAME_FIRST+1, 200, 74, 90, 11
-    AUTOCHECKBOX "Тёмный фон", IDC_FRAME_FIRST+2, 101, 88, 94, 11
-    AUTOCHECKBOX "Прозрачный фон", IDC_FRAME_FIRST+3, 200, 88, 96, 11
-    AUTOCHECKBOX "Чёрная маска окна", IDC_FRAME_FIRST+4, 101, 102, 94, 11
+    AUTOCHECKBOX "Также копировать снимок в буфер", IDC_COPY_AFTER_CAPTURE, 101, 54, 188, 11
+    LTEXT "Варианты PNG:", IDC_VARIANTS, 101, 69, 173, 10
+    AUTOCHECKBOX "Как в предпросмотре", IDC_FRAME_FIRST, 101, 81, 94, 11
+    AUTOCHECKBOX "Светлый фон", IDC_FRAME_FIRST+1, 200, 81, 90, 11
+    AUTOCHECKBOX "Тёмный фон", IDC_FRAME_FIRST+2, 101, 93, 94, 11
+    AUTOCHECKBOX "Прозрачный фон", IDC_FRAME_FIRST+3, 200, 93, 96, 11
+    AUTOCHECKBOX "Чёрная маска окна", IDC_FRAME_FIRST+4, 101, 105, 94, 11
 
     LTEXT "Размер окна:", IDC_WINDOW_SIZE_LABEL, 101, 19, 66, 10, WS_GROUP
     EDITTEXT IDC_WIDTH, 170, 16, 36, 14, ES_NUMBER
@@ -60,8 +61,8 @@ BEGIN
 END
 
 1 VERSIONINFO
-FILEVERSION 1,1,2,0
-PRODUCTVERSION 1,1,2,0
+FILEVERSION 1,1,3,0
+PRODUCTVERSION 1,1,3,0
 FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
 FILEFLAGS 0
 FILEOS VOS_NT_WINDOWS32
@@ -73,11 +74,11 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "FileDescription", "SnapXP screen capture"
-            VALUE "FileVersion", "1.1.2.0"
+            VALUE "FileVersion", "1.1.3.0"
             VALUE "InternalName", "SnapXP"
             VALUE "OriginalFilename", "SnapXP.exe"
             VALUE "ProductName", "SnapXP"
-            VALUE "ProductVersion", "1.1.2"
+            VALUE "ProductVersion", "1.1.3"
         END
     END
     BLOCK "VarFileInfo"
