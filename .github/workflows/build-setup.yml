@@ -1,0 +1,28 @@
+name: Build SnapXP 1.0 Setup
+on:
+  push:
+    branches: [build/snapxp-setup-1.0]
+permissions:
+  contents: read
+jobs:
+  setup:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile the XP-compatible installer
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'inno561.zip'
+          $tools = Join-Path $env:RUNNER_TEMP 'inno561'
+          Invoke-WebRequest 'https://www.nuget.org/api/v2/package/InnoSetup/5.6.1' -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne '0e66376c2744621865fe8b975943e63ef5892fa2db23c9257172e16947ebcc63') {
+            throw 'Unexpected Inno Setup package checksum'
+          }
+          Expand-Archive $archive $tools
+          & "$tools/tools/ISCC.exe" installer/SnapXP.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SnapXP-1.0-Full-Setup
+          path: installer/output/SnapXP-1.0-Full-Setup.exe
+          if-no-files-found: error
