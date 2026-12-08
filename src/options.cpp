@@ -83,7 +83,7 @@ const SettingsPage Pages[] = {
                 IDC_POINTER, IDC_CLEARTYPE, IDC_NATIVE_SHADOW}},
     {L"Оформление", {IDC_CANVAS_LABEL, IDC_CANVAS_WIDTH, IDC_CANVAS_BY, IDC_CANVAS_HEIGHT,
                      IDC_CROP, IDC_CENTER, IDC_FRAME_LABEL, IDC_TITLE_STATE}},
-    {L"Программа", {IDC_LANGUAGE_LABEL, IDC_LANGUAGE, IDC_STARTUP, IDC_CLOSE_TO_TRAY, IDC_OFFICE_STYLE, IDC_ABOUT}}
+    {L"Программа", {IDC_LANGUAGE_LABEL, IDC_LANGUAGE, IDC_STARTUP, IDC_OFFICE_STYLE, IDC_ABOUT}}
 };
 
 void ShowPage(HWND dialog, int page) {
@@ -133,7 +133,6 @@ bool Apply(HWND dialog, DialogState& state) {
     next.pointer = OptionChecked(dialog, IDC_POINTER);
     next.copyAfterCapture = OptionChecked(dialog, IDC_COPY_AFTER_CAPTURE);
     next.officeStyle = OptionChecked(dialog, IDC_OFFICE_STYLE);
-    next.closeToTray = OptionChecked(dialog, IDC_CLOSE_TO_TRAY);
     next.language = SendDlgItemMessageW(dialog, IDC_LANGUAGE, CB_GETCURSEL, 0, 0) == 1
         ? Language::English : Language::Russian;
     next.standardSmoothing = OptionChecked(dialog, IDC_CLEARTYPE);
@@ -223,7 +222,6 @@ INT_PTR CALLBACK OptionsProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lP
         SetOptionCheck(dialog, IDC_POINTER, options.pointer);
         SetOptionCheck(dialog, IDC_COPY_AFTER_CAPTURE, options.copyAfterCapture);
         SetOptionCheck(dialog, IDC_OFFICE_STYLE, options.officeStyle);
-        SetOptionCheck(dialog, IDC_CLOSE_TO_TRAY, options.closeToTray);
         SetOptionCheck(dialog, IDC_STARTUP, StartupEnabled());
         SetOptionCheck(dialog, IDC_CLEARTYPE, options.standardSmoothing);
         SetOptionCheck(dialog, IDC_NATIVE_SHADOW, options.noSystemShadow);
@@ -334,9 +332,8 @@ Options LoadOptions() {
                                 reinterpret_cast<BYTE*>(&options), &size);
     }
     RegCloseKey(key);
-    if (size == offsetof(Options, closeToTray)) options.closeToTray = TRUE;
     if (size <= offsetof(Options, language)) options.language = Language::Russian;
-    if (read != ERROR_SUCCESS || (size != sizeof(options) && size != offsetof(Options, closeToTray) &&
+    if (read != ERROR_SUCCESS || (size != sizeof(options) && size != offsetof(Options, reservedCloseToTray) &&
         size != offsetof(Options, language) && size != offsetof(Options, officeStyle) &&
         size != offsetof(Options, copyAfterCapture)) ||
         type != REG_BINARY ||

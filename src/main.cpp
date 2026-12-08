@@ -1446,11 +1446,8 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         ShowMain(*app);
         return 0;
     case WM_CLOSE:
-        if (!app->options.closeToTray) DestroyWindow(hwnd);
-        else {
-            EnsureTray(*app);
-            ShowWindow(hwnd, SW_HIDE);
-        }
+        EnsureTray(*app);
+        ShowWindow(hwnd, SW_HIDE);
         return 0;
     case WM_SYSCOMMAND:
         if ((wParam & 0xfff0) == ExitSystemMenu) {

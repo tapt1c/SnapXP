@@ -20,7 +20,7 @@ struct Options {
     BOOL noSystemShadow = FALSE;
     BOOL centered = FALSE;
     BOOL advanced = FALSE;
-    BOOL closeToTray = TRUE;
+    BOOL reservedCloseToTray = TRUE; // Retain the layout of older registry settings.
     Language language = Language::Russian;
     BOOL officeStyle = TRUE;
     BOOL copyAfterCapture = FALSE;
